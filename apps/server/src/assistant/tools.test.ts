@@ -30,9 +30,7 @@ beforeEach(async () => {
 
   account = await app.repositories.accounts.create({ bank: 'Revolut', name: 'Personal GBP' });
 
-  tools = createTools({
-    repositories: app.repositories,
-  });
+  tools = createTools(app.repositories, { source: 'chat' });
 });
 
 afterEach(async () => {
@@ -71,19 +69,56 @@ async function addTransaction(description: string): Promise<Transaction> {
   });
 }
 
-test('the assistant is offered finance tools and nothing else', () => {
-  const names = Object.keys(tools).sort();
+const REVIEW_TOOLS = [
+  'categorize_transactions',
+  'create_category',
+  'create_rule',
+  'delete_rule',
+  'find_transfer_candidates',
+  'keep_separate',
+  'list_categories',
+  'list_rules',
+  'list_transactions',
+  'pair_transfers',
+  'preview_rule',
+  'update_rule',
+];
 
-  expect(names).toEqual([
-    'create_category',
-    'get_budgets',
-    'list_accounts',
-    'list_audit_events',
-    'list_categories',
-    'list_connections',
-    'list_transactions',
-    'set_transaction_category',
-  ]);
+const CHAT_TOOLS = [
+  ...REVIEW_TOOLS,
+  'add_guidance',
+  'apply_rule',
+  'delete_category',
+  'get_budgets',
+  'get_decision',
+  'list_accounts',
+  'list_audit_events',
+  'list_connections',
+  'list_decisions',
+  'resolve_decisions',
+  'split_transaction',
+  'undo_decisions',
+  'unpair_transfer',
+  'update_category',
+].sort();
+
+test('the assistant is offered finance tools and nothing else', () => {
+  const review = createTools(app.repositories, { source: 'review', runId: '', batch: new Set() });
+
+  expect(Object.keys(review).sort()).toEqual(REVIEW_TOOLS);
+  expect(Object.keys(tools).sort()).toEqual(CHAT_TOOLS);
+});
+
+test('only a review is asked how sure it is', async () => {
+  const schemaOf = async (set: ToolSet) =>
+    JSON.stringify(await asSchema(set['create_rule']?.inputSchema).jsonSchema);
+
+  expect(await schemaOf(tools)).not.toContain('confidence');
+  expect(
+    await schemaOf(
+      createTools(app.repositories, { source: 'review', runId: '', batch: new Set() }),
+    ),
+  ).toContain('confidence');
 });
 
 test('it can read accounts and transactions', async () => {
@@ -103,9 +138,8 @@ test('it can categorize a single transaction, and the change is attributed to it
   const transaction = await addTransaction('Westjet8382110948252');
   const travel = await categoryNamed('Travel');
 
-  await call('set_transaction_category', {
-    transactionId: transaction.id,
-    categoryId: travel.id,
+  await call('categorize_transactions', {
+    items: [{ transactionId: transaction.id, categoryId: travel.id, reason: 'It is an airline.' }],
   });
 
   const updated = await app.repositories.transactions.get(transaction.id);
@@ -117,9 +151,14 @@ test('it can categorize a single transaction, and the change is attributed to it
 
 test('a bad id is explained to the model', async () => {
   await expect(
-    call('set_transaction_category', {
-      transactionId: '00000000-0000-4000-8000-000000000000',
-      categoryId: null,
+    call('categorize_transactions', {
+      items: [
+        {
+          transactionId: '00000000-0000-4000-8000-000000000000',
+          categoryId: (await categoryNamed('Travel')).id,
+          reason: 'A guess.',
+        },
+      ],
     }),
   ).rejects.toThrow('No transaction');
 });

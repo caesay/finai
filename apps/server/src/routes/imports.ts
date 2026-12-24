@@ -105,16 +105,20 @@ export async function importRoutes(app: FastifyInstance): Promise<void> {
         continue;
       }
 
-      await app.repositories.transactions.create({
-        accountId,
-        postedAt: row.postedAt,
-        description: row.description,
-        amountMinor: row.amountMinor,
-        notes: row.notes,
-        externalId: row.externalId,
-        statementBalanceMinor: row.balanceMinor,
-        kind: row.kind,
-      });
+      await app.repositories.transactions.create(
+        {
+          accountId,
+          postedAt: row.postedAt,
+          description: row.description,
+          amountMinor: row.amountMinor,
+          notes: row.notes,
+          externalId: row.externalId,
+          statementBalanceMinor: row.balanceMinor,
+          kind: row.kind,
+        },
+        // An adjustment stands for rows that are missing, not for a purchase.
+        { review: row.kind === 'normal' },
+      );
 
       if (row.kind === 'adjustment') adjustments += 1;
 
@@ -138,6 +142,8 @@ export async function importRoutes(app: FastifyInstance): Promise<void> {
         `Imported ${String(imported)} transactions from CSV into ${account.bank} — ${account.name}` +
         (adjustments > 0 ? `, including ${String(adjustments)} balance adjustments` : ''),
     });
+
+    app.reviewer.start();
 
     const result: CsvImportResult = {
       imported,

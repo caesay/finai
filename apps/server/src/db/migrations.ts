@@ -207,4 +207,88 @@ export const MIGRATIONS: Migration[] = [
       )`,
     ],
   },
+  {
+    name: '0007_review',
+    statements: [
+      // Written by the assistant. With a pattern, a rule is applied to
+      // transactions as they arrive; without one its note is guidance.
+      `CREATE TABLE rules (
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        pattern TEXT,
+        note TEXT,
+        direction TEXT,
+        account_id TEXT REFERENCES accounts(id) ON DELETE CASCADE,
+        category_id TEXT REFERENCES categories(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        CHECK ((pattern IS NULL) = (category_id IS NULL)),
+        CHECK (pattern IS NOT NULL OR note IS NOT NULL)
+      )`,
+      // On a category's posting: the rule that put it there. Replacing the
+      // category replaces the posting, so this never outlives the choice.
+      `ALTER TABLE postings ADD COLUMN rule_id TEXT REFERENCES rules(id) ON DELETE SET NULL`,
+      `CREATE INDEX postings_rule_idx ON postings(rule_id)`,
+      // Account postings the assistant has not looked at yet.
+      `CREATE TABLE review_queue (
+        posting_id TEXT PRIMARY KEY NOT NULL REFERENCES postings(id) ON DELETE CASCADE
+      )`,
+      // What the assistant did while reviewing an import. rule_id and category_id
+      // are not foreign keys: a decision outlives both.
+      `CREATE TABLE decisions (
+        id TEXT PRIMARY KEY NOT NULL,
+        created_at TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        confidence INTEGER NOT NULL,
+        summary TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        status TEXT NOT NULL,
+        rule_id TEXT,
+        category_id TEXT,
+        rule_before_json TEXT,
+        rule_after_json TEXT,
+        resolved_at TEXT,
+        resolved_by TEXT,
+        note TEXT
+      )`,
+      `CREATE INDEX decisions_status_idx ON decisions(status, confidence)`,
+      `CREATE INDEX decisions_rule_idx ON decisions(rule_id)`,
+      // What each decision did to each transaction, which is what undoing needs.
+      `CREATE TABLE decision_transactions (
+        decision_id TEXT NOT NULL REFERENCES decisions(id) ON DELETE CASCADE,
+        posting_id TEXT NOT NULL REFERENCES postings(id) ON DELETE CASCADE,
+        before_json TEXT NOT NULL,
+        after_category_id TEXT,
+        from_label TEXT,
+        to_label TEXT,
+        PRIMARY KEY (decision_id, posting_id)
+      )`,
+      `CREATE INDEX decision_transactions_posting_idx ON decision_transactions(posting_id)`,
+    ],
+  },
+  {
+    name: '0008_review_runs',
+    statements: [
+      // One row per batch, with the whole conversation.
+      `CREATE TABLE review_runs (
+        id TEXT PRIMARY KEY NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        status TEXT NOT NULL,
+        model TEXT NOT NULL,
+        transaction_count INTEGER NOT NULL,
+        from_date TEXT NOT NULL,
+        to_date TEXT NOT NULL,
+        unresolved INTEGER NOT NULL DEFAULT 0,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        cached_input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        transcript_json TEXT NOT NULL DEFAULT '[]'
+      )`,
+      `CREATE INDEX review_runs_started_idx ON review_runs(started_at)`,
+      `ALTER TABLE decisions ADD COLUMN review_run_id TEXT REFERENCES review_runs(id)`,
+      `CREATE INDEX decisions_run_idx ON decisions(review_run_id)`,
+    ],
+  },
 ];

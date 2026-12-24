@@ -76,6 +76,7 @@ function ConnectionCard({ connection }: { connection: Connection }) {
       await queryClient.invalidateQueries({ queryKey: ['accounts'] });
       await queryClient.invalidateQueries({ queryKey: ['transactions'] });
       await queryClient.invalidateQueries({ queryKey: ['audit'] });
+      await queryClient.invalidateQueries({ queryKey: ['review'] });
     },
   });
 

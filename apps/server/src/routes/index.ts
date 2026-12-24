@@ -9,6 +9,7 @@ import { chatRoutes } from './chat.js';
 import { connectionRoutes } from './connections.js';
 import { healthRoutes } from './health.js';
 import { importRoutes } from './imports.js';
+import { reviewRoutes } from './review.js';
 import { transactionRoutes } from './transactions.js';
 
 /** Mounts every API route. Registered under the `/api` prefix. */
@@ -20,6 +21,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
   await app.register(categoryRoutes);
   await app.register(transactionRoutes);
   await app.register(budgetRoutes);
+  await app.register(reviewRoutes);
   await app.register(auditRoutes);
   await app.register(importRoutes);
   await app.register(connectionRoutes);

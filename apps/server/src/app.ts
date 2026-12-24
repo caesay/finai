@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import fastifyStatic from '@fastify/static';
+import type { LanguageModel } from 'ai';
 import Fastify, { type FastifyInstance } from 'fastify';
 
 import { Assistant } from './assistant/client.js';
@@ -11,9 +12,11 @@ import { startConnectionSync } from './connections/scheduler.js';
 import type { Config } from './config.js';
 import { openDatabase, openMemoryDatabase } from './db/client.js';
 import { createRepositories, type Repositories } from './db/repositories/index.js';
+import { Reviewer } from './review/reviewer.js';
 import { registerRoutes } from './routes/index.js';
 
-export async function buildApp(config: Config): Promise<FastifyInstance> {
+/** `model` stands in for the configured one in tests. */
+export async function buildApp(config: Config, model?: LanguageModel): Promise<FastifyInstance> {
   const app = Fastify({
     logger: {
       level: config.logLevel,
@@ -56,12 +59,19 @@ export async function buildApp(config: Config): Promise<FastifyInstance> {
   const seeded = await repositories.categories.seedIfEmpty();
   if (seeded > 0) app.log.info({ seeded }, 'seeded default categories');
 
+  await repositories.reviewRuns.closeInterrupted();
+
+  const assistant = new Assistant(config, model);
+  const reviewer = new Reviewer({ repositories, assistant, log: app.log });
+
   app.decorate('config', config);
-  app.decorate('assistant', new Assistant(config));
+  app.decorate('assistant', assistant);
+  app.decorate('reviewer', reviewer);
   app.decorate('chatStore', chatStore);
   app.decorate('repositories', repositories);
   app.decorate('providers', createProviders(config));
-  app.addHook('onClose', () => {
+  app.addHook('onClose', async () => {
+    await reviewer.stop();
     database.close();
   });
 
@@ -110,5 +120,6 @@ declare module 'fastify' {
     chatStore: ChatStore;
     repositories: Repositories;
     providers: ProviderRegistry;
+    reviewer: Reviewer;
   }
 }

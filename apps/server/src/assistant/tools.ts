@@ -2,91 +2,90 @@ import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 
 import type { Repositories } from '../db/repositories/index.js';
-
-export interface ToolDeps {
-  repositories: Repositories;
-}
+import type { RuleSubject } from '../db/repositories/transactions.js';
+import { AssistantActions, type Scope } from '../review/actions.js';
+import { matching } from '../review/matching.js';
+import { undoDecision } from '../review/undo.js';
+import { briefDecision, briefLeg, briefRule, briefTransaction } from './describe.js';
 
 /** Keeps a single tool result from swallowing the model's context. */
 const MAX_PAGE_SIZE = 200;
+
+/** Matches shown for each category a rule would touch. */
+const EXAMPLES_PER_CATEGORY = 8;
 
 /**
  * The assistant's hands.
  *
  * Everything the agent is allowed to do to your finances is one of these tools.
- * The model only ever sees the tools a request lists, and this is the only list, so
- * this file is the whole of its reach and reviewing it is how you know what it
- * can do.
+ * The model only ever sees the tools a request lists, and this is the only list,
+ * so this file is the whole of its reach and reviewing it is how you know what
+ * it can do.
  *
- * Writes are deliberately narrow: it can categorize a transaction and add a
- * category, and that is all. It cannot create, edit or delete a
- * transaction, an account or a connection, because those are records of what
- * a bank did rather than opinions about it.
+ * It decides what transactions were for: categories, rules and which rows are
+ * transfers. All of that goes through AssistantActions. It cannot create, edit or delete a transaction, an
+ * account or a connection, because those are records of what a bank did.
+ *
+ * Reviewing an import it is on its own, so it can only change that batch, and
+ * has to say how sure it is of each change. In chat the user is directing it, so
+ * it can correct anything it got wrong, and settle the decisions about it.
  */
-export function createTools(deps: ToolDeps): ToolSet {
-  const { repositories } = deps;
+export function createTools(repositories: Repositories, scope: Scope): ToolSet {
+  const actions = new AssistantActions(repositories, scope);
+  const chatting = scope.source === 'chat';
   const tools: ToolSet = {};
+
+  // A model can ask for several tools at once. Changes read what is there before
+  // and after, so two of them overlapping would be credited with each other's.
+  let queue: Promise<unknown> = Promise.resolve();
 
   const register = <Shape extends z.ZodRawShape>(
     name: string,
     definition: { description: string; inputSchema: Shape },
-    execute: (input: z.infer<z.ZodObject<Shape>>) => Promise<string>,
+    execute: (input: z.infer<z.ZodObject<Shape>>) => Promise<unknown>,
   ): void => {
     tools[name] = tool({
       description: definition.description,
       inputSchema: z.object(definition.inputSchema) as z.ZodType<z.infer<z.ZodObject<Shape>>>,
-      execute,
+      execute: async (input) => {
+        const run = queue.then(() => execute(input));
+        queue = run.catch(() => undefined);
+        return JSON.stringify(await run);
+      },
     });
   };
 
-  register(
-    'list_accounts',
-    {
-      description:
-        'Every account, with its derived balance in integer minor units (pence/cents) and the state of the connection feeding it, if any.',
-      inputSchema: {},
-    },
-    async () => json(await repositories.accounts.list()),
-  );
+  const reason = z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .describe(
+      chatting
+        ? 'What the user told you, in a sentence that makes sense on its own. It is kept with any decision this replaces and shown to you in later reviews, which is how you learn from it.'
+        : 'One or two short sentences for the user: what this is and how you can tell.',
+    );
+  const confidence = z
+    .number()
+    .int()
+    .min(0)
+    .max(100)
+    .describe(
+      'How likely the user is to agree, as a percentage. They review the lowest first, so a guess has to look like one.',
+    );
+  // Chat is only ever offered the reason; the type covers both.
+  const judgement = (chatting ? { reason } : { reason, confidence }) as {
+    reason: typeof reason;
+    confidence: z.ZodType<number | undefined>;
+  };
 
-  register(
-    'list_categories',
-    {
-      description: 'Every category. Transactions refer to these by id.',
-      inputSchema: {},
-    },
-    async () => json(await repositories.categories.list()),
-  );
-
-  register(
-    'create_category',
-    {
-      description: 'Adds a category. Prefer an existing one; duplicates are a nuisance to merge.',
-      inputSchema: {
-        name: z.string().trim().min(1).max(60),
-        kind: z.enum(['expense', 'income']).optional().describe('Defaults to expense.'),
-        color: z
-          .string()
-          .regex(/^#[0-9a-fA-F]{6}$/)
-          .optional()
-          .describe('Hex colour for the chip, e.g. "#22d3ee".'),
-      },
-    },
-    async ({ name, color, kind }) =>
-      json(
-        await repositories.categories.create({
-          name,
-          ...(color ? { color } : {}),
-          ...(kind ? { kind } : {}),
-        }),
-      ),
-  );
+  /* ---------- looking things up ---------- */
 
   register(
     'list_transactions',
     {
       description:
-        "Transactions, newest first by default. Amounts are integer minor units and negative means money left the account. Use `uncategorized` to find what still needs a category. `splits` says which categories a transaction is divided between. `transfer` is set when it moved money between two of the user's own accounts, which is neither income nor spending; `suggestedTransfer` is a guess the user has not confirmed, and only they can.",
+        "Transactions, newest first by default. Amounts are integer minor units and negative means money left the account. Search here to see how something was categorized before. `byRule` names the rule that chose the category. `yourUnconfirmedGuess` means you chose it yourself, with that confidence, and the user has not confirmed it. `transfer` is set when it moved money between two of the user's own accounts, which is neither income nor spending; `suggestedTransfer` is a row that might be the other half.",
       inputSchema: {
         page: z.number().int().min(1).optional(),
         pageSize: z.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
@@ -97,49 +96,445 @@ export function createTools(deps: ToolDeps): ToolSet {
         possibleTransfers: z
           .boolean()
           .optional()
-          .describe('Only rows that look like half of an unconfirmed transfer.'),
+          .describe('Only rows that look like half of an undecided transfer.'),
         from: z.string().optional().describe('Inclusive ISO date, e.g. "2026-08-01".'),
         to: z.string().optional().describe('Inclusive ISO date.'),
         sort: z.enum(['postedAt', 'amountMinor', 'description']).optional(),
         direction: z.enum(['asc', 'desc']).optional(),
       },
     },
-    async (query) => json(await repositories.transactions.list(query)),
+    async (query) => {
+      const { items, page, total, totalPages, totals } =
+        await repositories.transactions.list(query);
+      const guesses = await repositories.decisions.unconfirmed(items.map((item) => item.id));
+      return {
+        items: items.map((item) => ({ ...briefTransaction(item), ...guess(guesses, item.id) })),
+        page,
+        total,
+        totalPages,
+        totals,
+      };
+    },
   );
 
   register(
-    'set_transaction_category',
+    'find_transfer_candidates',
     {
       description:
-        'Sets or clears the category on one transaction. On a split transaction this replaces the split. It fails on a transfer, which has no category.',
+        'Rows in other accounts within 30 days that would exactly cancel a transaction out. Use it when something reads like a transfer but has no suggestedTransfer.',
+      inputSchema: { transactionId: z.string().uuid() },
+    },
+    async ({ transactionId }) =>
+      (await repositories.transactions.transferCandidates(transactionId)).map(briefLeg),
+  );
+
+  register(
+    'list_categories',
+    {
+      description: 'Every category, with its id.',
+      inputSchema: {},
+    },
+    async () =>
+      (await repositories.categories.list()).map(({ id, name, kind }) => ({ id, name, kind })),
+  );
+
+  register(
+    'list_rules',
+    {
+      description:
+        'Every rule. Those with a pattern are listed in the order they are tried, and the first one that matches an arriving transaction categorizes it; `transactions` is how many have their category because of it. Those without a pattern are guidance from the user, which you follow. `note` is the reasoning behind a rule.',
+      inputSchema: {},
+    },
+    async () => (await repositories.rules.list()).map(briefRule),
+  );
+
+  /* ---------- rules ---------- */
+
+  const pattern = z
+    .string()
+    .min(1)
+    .max(300)
+    .describe(
+      'A JavaScript regular expression, without slashes, tested against the description and the notes separately and ignoring case. For example "\\\\btesco\\\\b".',
+    );
+  const direction = z
+    .enum(['in', 'out'])
+    .nullable()
+    .optional()
+    .describe('Only money coming in or going out. Leave out for both.');
+  const accountId = z
+    .string()
+    .uuid()
+    .nullable()
+    .optional()
+    .describe('Only this account. Leave out for all of them.');
+
+  const note = z
+    .string()
+    .trim()
+    .min(1)
+    .max(1000)
+    .nullable()
+    .optional()
+    .describe(
+      'What to remember about this rule, such as why it is there or when it does not hold. You read it on every later review. Keep anything the user said that is already in it.',
+    );
+
+  register(
+    'preview_rule',
+    {
+      description:
+        'Shows what a pattern matches across every transaction there is, grouped by the category each one has now, without changing anything. Always do this before adding or changing a rule: matches that already belong to another category are the side effects it would have on future imports.',
+      inputSchema: { pattern, direction, accountId },
+    },
+    async (input) => {
+      const rows = matching(
+        {
+          pattern: input.pattern,
+          direction: input.direction ?? null,
+          accountId: input.accountId ?? null,
+        },
+        await repositories.transactions.ruleSubjects(),
+      );
+      return {
+        total: rows.length,
+        ...(scope.source === 'review'
+          ? { inThisBatch: rows.filter((row) => scope.batch.has(row.id)).map((row) => row.id) }
+          : {}),
+        byCategory: await groupByCategory(repositories, rows),
+      };
+    },
+  );
+
+  register(
+    'create_rule',
+    {
+      description: chatting
+        ? 'Adds a rule that categorizes transactions as they are imported from now on. It does not touch existing ones; use apply_rule for that. Newer rules win over older ones.'
+        : 'Adds a rule for this and future imports. It categorizes matching transactions in this batch right away, except those you have categorized yourself. Newer rules win over older ones.',
       inputSchema: {
-        transactionId: z.string().uuid(),
-        categoryId: z.string().uuid().nullable().describe('null clears the category.'),
+        name: z.string().trim().min(1).max(80).describe('Short, for the user, e.g. "Tesco".'),
+        pattern,
+        note,
+        direction,
+        accountId,
+        categoryId: z.string().uuid(),
+        ...judgement,
       },
     },
-    async ({ transactionId, categoryId }) => {
-      const before = await repositories.transactions.get(transactionId);
-      if (!before) throw new Error(`No transaction with id ${transactionId}`);
+    async ({ confidence, reason, ...input }) =>
+      outcome(
+        await actions.createRule(
+          {
+            ...input,
+            note: input.note ?? null,
+            direction: input.direction ?? null,
+            accountId: input.accountId ?? null,
+          },
+          { confidence, reason },
+        ),
+      ),
+  );
 
-      if (categoryId !== null) {
-        const category = await repositories.categories.get(categoryId);
-        if (!category) throw new Error(`No category with id ${categoryId}`);
-      }
-
-      const updated = await repositories.transactions.update(transactionId, { categoryId });
-      if (!updated) throw new Error('That transaction could not be updated');
-
-      await repositories.audit.record({
-        actor: 'assistant',
-        entity: 'transaction',
-        entityId: transactionId,
-        action: 'update',
-        summary: `Categorized "${updated.description}" as ${updated.categoryName ?? 'uncategorized'}`,
-        changes: [{ field: 'categoryId', from: before.categoryName, to: updated.categoryName }],
-      });
-
-      return json(updated);
+  register(
+    'update_rule',
+    {
+      description: `Changes a rule. Leave out whatever stays the same. Transactions from earlier imports keep their categories${chatting ? '; use apply_rule to bring them into line' : ''}.`,
+      inputSchema: {
+        ruleId: z.string().uuid(),
+        name: z.string().trim().min(1).max(80).optional(),
+        pattern: pattern.optional(),
+        note,
+        direction,
+        accountId,
+        categoryId: z.string().uuid().optional(),
+        ...judgement,
+      },
     },
+    async ({ ruleId, confidence, reason, ...changes }) =>
+      outcome(await actions.updateRule(ruleId, defined(changes), { confidence, reason })),
+  );
+
+  register(
+    'delete_rule',
+    {
+      description:
+        'Deletes a rule. Transactions from earlier imports keep their categories. To take back everything a mistaken rule did, undo the decision that created it instead.',
+      inputSchema: { ruleId: z.string().uuid(), ...judgement },
+    },
+    async ({ ruleId, ...rest }) => actions.deleteRule(ruleId, rest),
+  );
+
+  /* ---------- transactions ---------- */
+
+  register(
+    'categorize_transactions',
+    {
+      description:
+        'Sets the category of one or more transactions, each with its own reason. Replaces whatever category, split or rule was there. Fails for a transfer, which has no category. Use a rule instead for anything that will come back and always means the same thing.',
+      inputSchema: {
+        items: z
+          .array(
+            z.object({
+              transactionId: z.string().uuid(),
+              categoryId: z.string().uuid(),
+              ...judgement,
+            }),
+          )
+          .min(1)
+          .max(MAX_PAGE_SIZE),
+      },
+    },
+    async ({ items }) =>
+      eachOf(items, async ({ transactionId, categoryId, confidence, reason }) => {
+        const { changed } = await actions.categorize(transactionId, categoryId, {
+          confidence,
+          reason,
+        });
+        return changed ? 'changed' : 'alreadyRight';
+      }),
+  );
+
+  const pair = {
+    transactionId: z.string().uuid(),
+    otherId: z.string().uuid().describe('The row in the other account.'),
+    ...judgement,
+  };
+
+  register(
+    'pair_transfers',
+    {
+      description:
+        "Joins two rows into a transfer between the user's own accounts, so they no longer count as income and spending. The amounts have to cancel out exactly. Any category either row had is dropped.",
+      inputSchema: { pairs: z.array(z.object(pair)).min(1).max(MAX_PAGE_SIZE) },
+    },
+    async ({ pairs }) =>
+      eachOf(pairs, async ({ transactionId, otherId, confidence, reason }) => {
+        await actions.pairTransfer(transactionId, otherId, { confidence, reason });
+        return 'changed';
+      }),
+  );
+
+  register(
+    'keep_separate',
+    {
+      description:
+        'Says that a transaction and its suggestedTransfer are not a transfer after all, so they stop being suggested. Both still need a category.',
+      inputSchema: { pairs: z.array(z.object(pair)).min(1).max(MAX_PAGE_SIZE) },
+    },
+    async ({ pairs }) =>
+      eachOf(pairs, async ({ transactionId, otherId, confidence, reason }) => {
+        await actions.keepSeparate(transactionId, otherId, { confidence, reason });
+        return 'changed';
+      }),
+  );
+
+  register(
+    'create_category',
+    {
+      description:
+        'Adds a category. Prefer an existing one, and never add a near-duplicate or one for a single merchant.',
+      inputSchema: {
+        name: z.string().trim().min(1).max(60),
+        kind: z.enum(['expense', 'income']).optional().describe('Defaults to expense.'),
+        color: hexColor,
+        ...judgement,
+      },
+    },
+    async ({ confidence, reason, ...input }) =>
+      actions.createCategory(defined(input), { confidence, reason }),
+  );
+
+  if (!chatting) return tools;
+
+  /* ---------- only when the user is there to direct it ---------- */
+
+  register(
+    'add_guidance',
+    {
+      description:
+        'Remembers something the user told you that no pattern can express, as a rule that is only text. You are shown it on every later review and follow it with your own judgement. For example "Payments to Sam are rent on the 1st and otherwise shared groceries". If a pattern can express it, use create_rule with a note instead. Change or remove it with update_rule and delete_rule.',
+      inputSchema: {
+        name: z.string().trim().min(1).max(80).describe('Short, for the user, e.g. "Sam".'),
+        note: z.string().trim().min(1).max(1000).describe('What to do, complete on its own.'),
+        accountId,
+      },
+    },
+    async ({ name, note: text, accountId: onAccount }) =>
+      outcome(
+        await actions.createRule(
+          {
+            name,
+            note: text,
+            pattern: null,
+            direction: null,
+            accountId: onAccount ?? null,
+            categoryId: null,
+          },
+          { reason: text },
+        ),
+      ),
+  );
+
+  register(
+    'apply_rule',
+    {
+      description:
+        'Applies a rule to transactions that are already here, replacing the category they have. Give transactionIds for particular ones, or a date range, or neither for every match in history. Only rows the rule matches are changed. Use preview_rule first to see which those are.',
+      inputSchema: {
+        ruleId: z.string().uuid(),
+        transactionIds: z.array(z.string().uuid()).min(1).max(1000).optional(),
+        from: z.string().optional().describe('Inclusive ISO date.'),
+        to: z.string().optional().describe('Inclusive ISO date.'),
+        onlyUncategorized: z
+          .boolean()
+          .optional()
+          .describe('Leaves alone anything that already has a category.'),
+        ...judgement,
+      },
+    },
+    async ({ ruleId, confidence, reason, ...target }) =>
+      actions.applyRule(ruleId, defined(target), { confidence, reason }),
+  );
+
+  register(
+    'split_transaction',
+    {
+      description:
+        'Divides one transaction between categories. The amounts carry the same sign as the transaction and have to add up to it exactly.',
+      inputSchema: {
+        transactionId: z.string().uuid(),
+        splits: z
+          .array(z.object({ categoryId: z.string().uuid(), amountMinor: z.number().int() }))
+          .min(2)
+          .max(50),
+        ...judgement,
+      },
+    },
+    async ({ transactionId, splits, ...rest }) => {
+      await actions.split(transactionId, splits, rest);
+      return { changed: 1 };
+    },
+  );
+
+  register(
+    'unpair_transfer',
+    {
+      description:
+        'Separates a transfer back into two transactions. Both come back uncategorized and need a category.',
+      inputSchema: { transactionId: z.string().uuid(), ...judgement },
+    },
+    async ({ transactionId, ...rest }) => {
+      const separated = await actions.unpairTransfer(transactionId, rest);
+      return briefTransaction(separated);
+    },
+  );
+
+  register(
+    'update_category',
+    {
+      description: 'Renames a category, or changes its colour or whether it is income.',
+      inputSchema: {
+        categoryId: z.string().uuid(),
+        name: z.string().trim().min(1).max(60).optional(),
+        kind: z.enum(['expense', 'income']).optional(),
+        color: hexColor,
+      },
+    },
+    async ({ categoryId, ...changes }) => actions.updateCategory(categoryId, defined(changes)),
+  );
+
+  register(
+    'delete_category',
+    {
+      description:
+        'Deletes a category that no transaction, rule or budget uses. To merge one into another, move its transactions and rules first.',
+      inputSchema: { categoryId: z.string().uuid() },
+    },
+    async ({ categoryId }) => {
+      await actions.deleteCategory(categoryId);
+      return { deleted: true };
+    },
+  );
+
+  register(
+    'list_decisions',
+    {
+      description:
+        'What you decided by yourself while reviewing imports, with your confidence and reason. Open ones come least confident first and are waiting for the user. "superseded" means something later replaced it. Look here to find out why a transaction is categorized the way it is. A category that came from a rule has no decision of its own; look up the rule.',
+      inputSchema: {
+        page: z.number().int().min(1).optional(),
+        pageSize: z.number().int().min(1).max(100).optional(),
+        status: z.enum(['open', 'approved', 'undone', 'superseded']).optional(),
+        transactionId: z.string().uuid().optional(),
+        ruleId: z.string().uuid().optional(),
+      },
+    },
+    async (query) => {
+      const { items, ...page } = await repositories.decisions.list(query, 5);
+      return { ...page, items: items.map(briefDecision) };
+    },
+  );
+
+  register(
+    'get_decision',
+    {
+      description: 'One decision, with every transaction it changed.',
+      inputSchema: { decisionId: z.string().uuid() },
+    },
+    async ({ decisionId }) => {
+      const decision = await repositories.decisions.get(decisionId, 1000);
+      if (!decision) throw new Error(`No decision with id ${decisionId}`);
+      return briefDecision(decision);
+    },
+  );
+
+  register(
+    'undo_decisions',
+    {
+      description:
+        'Takes back decisions, putting transactions and rules back as they were. Undoing a rule that was created deletes it and uncategorizes everything it categorized, later imports included. When the right answer is known, making that change directly is enough and replaces the decision by itself.',
+      inputSchema: { decisionIds: z.array(z.string().uuid()).min(1).max(MAX_PAGE_SIZE) },
+    },
+    async ({ decisionIds }) =>
+      eachOf(
+        decisionIds.map((transactionId) => ({ transactionId })),
+        async ({ transactionId: id }) => {
+          if (!(await undoDecision(repositories, id, 'assistant'))) {
+            throw new Error(`No decision with id ${id}`);
+          }
+          return 'changed';
+        },
+      ),
+  );
+
+  register(
+    'resolve_decisions',
+    {
+      description:
+        'Takes decisions off the list waiting for the user, without changing any transaction or rule. "approved" is for ones the user agrees with. "obsolete" is for ones that no longer matter, for instance because of what you have just changed. Changing a transaction or rule already closes the decisions it replaces, so this is only for what is left.',
+      inputSchema: {
+        decisionIds: z.array(z.string().uuid()).min(1).max(MAX_PAGE_SIZE),
+        outcome: z.enum(['approved', 'obsolete']),
+        reason: reason.optional(),
+      },
+    },
+    async ({ decisionIds, outcome: result, reason: note }) => ({
+      resolved:
+        result === 'approved'
+          ? await repositories.decisions.approveIds(decisionIds)
+          : await repositories.decisions.dismiss(decisionIds, note),
+    }),
+  );
+
+  register(
+    'list_accounts',
+    {
+      description:
+        'Every account, with its derived balance in integer minor units (pence/cents) and the state of the connection feeding it, if any.',
+      inputSchema: {},
+    },
+    async () => repositories.accounts.list(),
   );
 
   register(
@@ -159,8 +554,7 @@ export function createTools(deps: ToolDeps): ToolSet {
           .describe('Defaults to the one most accounts are held in.'),
       },
     },
-    async ({ month, currency }) =>
-      json(await repositories.budgets.month(month, currency?.toUpperCase())),
+    async ({ month, currency }) => repositories.budgets.month(month, currency?.toUpperCase()),
   );
 
   register(
@@ -170,7 +564,7 @@ export function createTools(deps: ToolDeps): ToolSet {
         'Bank feeds and their health. A status of "disconnected" on an account means its open banking consent expired and the user has to reconnect at the provider.',
       inputSchema: {},
     },
-    async () => json(await repositories.connections.list()),
+    async () => repositories.connections.list(),
   );
 
   register(
@@ -181,21 +575,122 @@ export function createTools(deps: ToolDeps): ToolSet {
         page: z.number().int().min(1).optional(),
         pageSize: z.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
         actors: z.array(z.enum(['user', 'assistant', 'system'])).optional(),
-        entity: z.enum(['transaction', 'account', 'category', 'budget']).optional(),
+        entity: z.enum(['transaction', 'account', 'category', 'budget', 'rule']).optional(),
         entityId: z.string().optional(),
       },
     },
-    async (query) => json(await repositories.audit.list(query)),
+    async (query) => repositories.audit.list(query),
   );
 
   return tools;
 }
+
+const hexColor = z
+  .string()
+  .regex(/^#[0-9a-fA-F]{6}$/)
+  .optional()
+  .describe('Hex colour for the chip, e.g. "#22d3ee".');
 
 /*
  * A tool that cannot do what it was asked throws, which reaches the model as a
  * failed result it can read and correct itself from. The turn carries on.
  */
 
-function json(value: unknown): string {
-  return JSON.stringify(value);
+/**
+ * Runs a list of changes one by one. One that fails is reported beside the ones
+ * that worked, so the model does not have to repeat the whole list.
+ */
+async function eachOf<Item extends { transactionId: string }>(
+  items: Item[],
+  run: (item: Item) => Promise<'changed' | 'alreadyRight'>,
+): Promise<{ changed: number; alreadyRight?: number; failed?: { id: string; error: string }[] }> {
+  let changed = 0;
+  let alreadyRight = 0;
+  const failed: { id: string; error: string }[] = [];
+
+  for (const item of items) {
+    try {
+      if ((await run(item)) === 'changed') changed += 1;
+      else alreadyRight += 1;
+    } catch (error) {
+      failed.push({
+        id: item.transactionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  if (failed.length === items.length) {
+    throw new Error([...new Set(failed.map((failure) => failure.error))].join(' '));
+  }
+  return {
+    changed,
+    ...(alreadyRight > 0 ? { alreadyRight } : {}),
+    ...(failed.length > 0 ? { failed } : {}),
+  };
+}
+
+function outcome({ rule, changed }: Awaited<ReturnType<AssistantActions['createRule']>>): {
+  rule: Record<string, unknown>;
+  changedInThisBatch?: string[];
+} {
+  return { rule: briefRule(rule), ...(changed.length > 0 ? { changedInThisBatch: changed } : {}) };
+}
+
+/**
+ * Marks a category as the assistant's own unconfirmed choice. Without this it
+ * reads its earlier guesses as evidence and grows surer of them every month.
+ */
+function guess(guesses: Map<string, number>, id: string): { yourUnconfirmedGuess?: number } {
+  const confidence = guesses.get(id);
+  return confidence === undefined ? {} : { yourUnconfirmedGuess: confidence };
+}
+
+async function groupByCategory(
+  repositories: Repositories,
+  rows: RuleSubject[],
+): Promise<{ category: string; count: number; examples: unknown[] }[]> {
+  const groups = new Map<string, RuleSubject[]>();
+  for (const row of rows) {
+    const category = row.isTransfer
+      ? '(transfer)'
+      : row.splitCount > 1
+        ? '(split)'
+        : (row.categoryName ?? '(uncategorized)');
+    groups.set(category, [...(groups.get(category) ?? []), row]);
+  }
+
+  const shown = [...groups]
+    .sort(([, a], [, b]) => b.length - a.length)
+    .map(([category, members]) => ({
+      category,
+      count: members.length,
+      examples: members.slice(0, EXAMPLES_PER_CATEGORY),
+    }));
+  const guesses = await repositories.decisions.unconfirmed(
+    shown.flatMap(({ examples }) => examples.map((row) => row.id)),
+  );
+
+  return shown.map(({ examples, ...group }) => ({
+    ...group,
+    examples: examples.map((row) => ({
+      id: row.id,
+      date: row.postedAt,
+      description: row.description,
+      ...(row.notes === null ? {} : { notes: row.notes }),
+      amountMinor: row.amountMinor,
+      currency: row.currency,
+      account: `${row.accountBank} — ${row.accountName}`,
+      ...guess(guesses, row.id),
+    })),
+  }));
+}
+
+/** Drops what was left out, so that it does not overwrite what is there. */
+function defined<T extends Record<string, unknown>>(
+  value: T,
+): { [Key in keyof T]: Exclude<T[Key], undefined> } {
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as {
+    [Key in keyof T]: Exclude<T[Key], undefined>;
+  };
 }

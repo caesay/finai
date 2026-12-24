@@ -7,6 +7,7 @@ import type {
 } from '@finai/shared';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 
 import { analyzeCsv, commitCsv, previewCsv } from '../api/imports.js';
 import { formatDate, formatMoney } from '../lib/money.js';
@@ -74,6 +75,7 @@ export function ImportDialog({ accounts, initialAccountId, onClose }: ImportDial
       await queryClient.invalidateQueries({ queryKey: ['transactions'] });
       await queryClient.invalidateQueries({ queryKey: ['accounts'] });
       await queryClient.invalidateQueries({ queryKey: ['audit'] });
+      await queryClient.invalidateQueries({ queryKey: ['review'] });
     },
   });
 
@@ -124,6 +126,15 @@ export function ImportDialog({ accounts, initialAccountId, onClose }: ImportDial
                 Imported <strong>{commit.data.imported}</strong> transactions
                 {commit.data.skipped > 0 && `, skipped ${commit.data.skipped} already seen`}.
               </p>
+              {commit.data.imported > 0 && (
+                <p className="dim">
+                  The assistant is categorizing them now. What it decides will be on the{' '}
+                  <Link to="/decisions" onClick={onClose}>
+                    Decisions
+                  </Link>{' '}
+                  page.
+                </p>
+              )}
               {commit.data.adjustments > 0 && (
                 <p className="error">
                   {commit.data.adjustments} balance adjustments were added where the statement did

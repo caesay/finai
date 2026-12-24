@@ -20,8 +20,9 @@ export interface ChatState {
 /**
  * Owns the chat session. The thread id lives in localStorage so a page reload
  * resumes the same conversation; "new chat" deletes it and starts over.
+ * `onTurnEnd` runs after every reply, including one that failed or was stopped.
  */
-export function useChat(): ChatState {
+export function useChat(onTurnEnd: () => void): ChatState {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [activities, setActivities] = useState<ChatActivity[]>([]);
   const [isStreaming, setStreaming] = useState(false);
@@ -121,10 +122,11 @@ export function useChat(): ChatState {
           abortRef.current = null;
           setStreaming(false);
           setActivities([]);
+          onTurnEnd();
         }
       })();
     },
-    [ensureThreadId],
+    [ensureThreadId, onTurnEnd],
   );
 
   const stop = useCallback(() => {

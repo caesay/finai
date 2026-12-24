@@ -7,7 +7,7 @@ const auditQuerySchema = z.object({
   pageSize: z.coerce.number().int().positive().max(200).optional(),
   /** Comma-separated list; defaults to everything but user edits. */
   actors: z.string().optional(),
-  entity: z.enum(['transaction', 'account', 'category', 'budget']).optional(),
+  entity: z.enum(['transaction', 'account', 'category', 'budget', 'rule']).optional(),
   entityId: z.string().optional(),
 });
 

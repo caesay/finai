@@ -1,11 +1,27 @@
 import type { AuditActor } from '@finai/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
+import { NavLink } from 'react-router-dom';
 
 import { listAudit } from '../api/finance.js';
 import { PageHeader } from '../components/Shell.js';
 import { LoadingLine, Spinner } from '../components/Spinner.js';
 import { formatDateTime } from '../lib/money.js';
+
+/** The two halves of the audit: what changed, and what the assistant was thinking. */
+export function AuditTabs() {
+  const tab = ({ isActive }: { isActive: boolean }) => `label tab${isActive ? ' tab--active' : ''}`;
+  return (
+    <nav className="tabs" aria-label="Audit">
+      <NavLink to="/audit" end className={tab}>
+        Changes
+      </NavLink>
+      <NavLink to="/audit/reviews" className={tab}>
+        Import reviews
+      </NavLink>
+    </nav>
+  );
+}
 
 /**
  * Every change the assistant or a bank sync made. Your own edits are tracked too
@@ -45,6 +61,8 @@ export function AuditPage() {
           </label>
         }
       />
+
+      <AuditTabs />
 
       {audit.isError && <p className="error">{audit.error.message}</p>}
 

@@ -85,6 +85,8 @@ export function TransactionsPage() {
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['transactions'] });
       await queryClient.invalidateQueries({ queryKey: ['audit'] });
+      await queryClient.invalidateQueries({ queryKey: ['decisions'] });
+      await queryClient.invalidateQueries({ queryKey: ['review'] });
     },
   });
 
@@ -600,6 +602,7 @@ function CategoryCell({
             ? { borderColor: transaction.categoryColor, color: transaction.categoryColor }
             : undefined
         }
+        title={transaction.rule ? `Chosen by the rule "${transaction.rule.name}"` : undefined}
       >
         {transaction.categoryName ?? 'uncategorized'}
       </span>
@@ -672,17 +675,14 @@ function CategoryCell({
 
 /**
  * The message the sparkle drops into the chat box. It is written, not sent —
- * the assistant has the tools to do all of this itself, and you get to decide
+ * the assistant acts on it as soon as it is, so you get to say more first, and
  * whether it goes to the conversation already open or a fresh one.
  */
 function categorizationPrompt(transaction: Transaction): string {
   return [
     `Look at the transaction "${transaction.description}" on ${transaction.postedAt}`,
     `(${formatMoney(transaction.amountMinor, transaction.currency)}, ${transaction.accountBank} — ${transaction.accountName})`,
-    'and work out which existing category fits it and others like it.',
-    '',
-    'Find the similar transactions that are still uncategorized, then show me what',
-    'you would change before changing anything.',
+    'and work out which category fits it and others like it.',
   ].join('\n');
 }
 

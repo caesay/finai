@@ -4,6 +4,10 @@ import { AuditRepository } from './audit.js';
 import { BudgetRepository } from './budgets.js';
 import { CategoryRepository } from './categories.js';
 import { ConnectionRepository } from './connections.js';
+import { DecisionRepository } from './decisions.js';
+import { ReviewQueueRepository } from './review-queue.js';
+import { ReviewRunRepository } from './review-runs.js';
+import { RuleRepository } from './rules.js';
 import { TransactionRepository } from './transactions.js';
 
 /**
@@ -17,6 +21,10 @@ export interface Repositories {
   budgets: BudgetRepository;
   audit: AuditRepository;
   connections: ConnectionRepository;
+  rules: RuleRepository;
+  decisions: DecisionRepository;
+  reviewQueue: ReviewQueueRepository;
+  reviewRuns: ReviewRunRepository;
 }
 
 export function createRepositories(db: Db): Repositories {
@@ -27,5 +35,9 @@ export function createRepositories(db: Db): Repositories {
     budgets: new BudgetRepository(db),
     audit: new AuditRepository(db),
     connections: new ConnectionRepository(db),
+    rules: new RuleRepository(db),
+    decisions: new DecisionRepository(db),
+    reviewQueue: new ReviewQueueRepository(db),
+    reviewRuns: new ReviewRunRepository(db),
   };
 }

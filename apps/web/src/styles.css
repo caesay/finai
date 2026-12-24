@@ -117,6 +117,11 @@ body {
   background: var(--accent-wash);
 }
 
+.nav-item__count {
+  margin-left: auto;
+  color: var(--accent);
+}
+
 .content {
   flex: 1;
   min-width: 0;
@@ -879,6 +884,10 @@ tr:hover .icon-button,
   background: var(--danger);
 }
 
+.meter--unsure .meter__fill {
+  background: var(--warning);
+}
+
 .budget-form {
   flex-basis: 100%;
   display: flex;
@@ -894,6 +903,151 @@ tr:hover .icon-button,
 
 .card__error {
   flex-basis: 100%;
+}
+
+/* ---------- tabs ---------- */
+
+.tabs {
+  display: flex;
+  gap: 1.5rem;
+  margin-bottom: 1rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.tab {
+  padding: 0.5rem 0;
+  border-bottom: 1px solid transparent;
+  text-decoration: none;
+}
+
+.tab:hover {
+  color: var(--fg);
+}
+
+.tab--active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+/* ---------- transcript ---------- */
+
+.transcript {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.entry {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+}
+
+.entry > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  cursor: pointer;
+  list-style: none;
+}
+
+.entry > summary::-webkit-details-marker {
+  display: none;
+}
+
+.entry > summary:hover {
+  background: #ffffff05;
+}
+
+.entry > summary:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.entry__kind {
+  flex: 0 0 6rem;
+}
+
+.entry__kind--tool {
+  color: var(--accent-dim);
+}
+
+.entry__kind--failed {
+  color: var(--danger);
+}
+
+.entry__preview {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.875rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The full text is right below once it is open. */
+.entry[open] .entry__preview--repeated {
+  visibility: hidden;
+}
+
+.entry__body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.25rem 0.75rem 0.75rem;
+}
+
+.entry__text {
+  max-height: 32rem;
+  margin: 0;
+  padding: 0.625rem 0.75rem;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-inset);
+  font-size: 0.8125rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.entry__text--prose {
+  font-family: var(--font-sans);
+}
+
+/* ---------- decisions ---------- */
+
+.decision__source {
+  align-self: flex-start;
+  color: var(--fg-faint);
+}
+
+.decision__source:hover {
+  color: var(--accent);
+}
+
+.decision {
+  align-items: flex-start;
+}
+
+.decision__confidence {
+  flex: none;
+  width: 3.5rem;
+}
+
+.decision__main {
+  flex: 1 1 20rem;
+  overflow-wrap: anywhere;
+}
+
+.decision__transaction {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.125rem 0.75rem;
+}
+
+.rule__note {
+  max-width: 75ch;
+  white-space: pre-wrap;
 }
 
 /* ---------- status dot ---------- */

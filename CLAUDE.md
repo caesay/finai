@@ -49,9 +49,9 @@ posting, identified by the posting's id, with `splits` or `transfer` saying what
 balances it. Category postings have the opposite sign to the account's, and that
 is undone before they leave the repository.
 
-Banks report a transfer as two rows. A likely pair is **suggested, never paired
-automatically**: until the user confirms it, both halves count as ordinary income
-and spending. Pairing moves one account posting into the other's transaction, so
+Banks report a transfer as two rows. A likely pair is **suggested, never paired by
+the ledger itself**: until the user or the assistant's review pairs it, both halves
+count as ordinary income and spending. Pairing moves one account posting into the other's transaction, so
 each keeps its own id, date, dedupe key and statement balance, and unpairing is
 lossless apart from the categories. Both halves must be in the same currency.
 
@@ -135,6 +135,47 @@ imported until the review is confirmed.
   Accounts page, because otherwise a dead feed looks like a quiet month.
 - `CONNECTION_SYNC_INTERVAL_MINUTES` drives the background timer; 0 disables it.
 
+## Import review
+
+Every imported, synced or added transaction that arrives without a category goes
+into `review_queue`, and `review/reviewer.ts` works through that in the
+background. Callers import everything first and then call `app.reviewer.start()`,
+so both halves of a transfer are there.
+
+- Rules run first, over the whole queue. Then the assistant gets the oldest 100,
+  cut back to whole days (`review/batch.ts`), and is reminded twice of anything it
+  leaves uncategorized before the batch is let go.
+- The queue is in the database. A review that fails keeps its batch, and the next
+  sync, import or the button on the Decisions page picks it up. Without a key the
+  rules still run and the rest waits.
+- A review can only change its own batch, and a row leaves the queue as soon as
+  the user deals with it, which is what stops the assistant overriding them.
+- Balance adjustments are not reviewed.
+
+**Rules** have a pattern and a category, or neither: then they are guidance, text
+the assistant reads on every review. Either kind has a `note` for the reasoning.
+Guidance is what the user said, so only the chat can write it. The newest matching
+rule wins. Rules **never apply to historic transactions**; the one exception is the
+chat's `apply_rule`, because the user asked. The category posting's `rule_id` says
+which rule chose it, and is lost when anything else sets the category.
+
+A model writes the patterns, so `review/matching.ts` runs them in a `vm` context
+with a timeout. Never run one directly: a bad one would hang the server.
+
+**Decisions** are what the assistant did by itself in a review, each with a
+confidence. They have already taken effect; approving only takes one off the list
+and undoing puts things back (`review/undo.ts`). What it changes in the chat is what
+the user asked for, so that is not a decision. It closes the decisions it replaces
+and keeps the user's reason on them, and recent corrections are shown to later
+reviews. A rule matching later imports adds no decision either.
+
+A category it chose itself and nobody confirmed is marked `yourUnconfirmedGuess`
+wherever it looks at history. Without that it takes its own guesses as evidence
+and grows surer of them every month.
+
+`review_runs` keeps the whole conversation of every batch, saved after each step,
+and the Audit page shows it.
+
 ## Database
 
 SQLite through Drizzle, opened in `apps/server/src/db/client.ts`. Migrations are
@@ -151,7 +192,7 @@ database, which is what the tests use.
 
 Changes are written to `audit_events`, attributed to `user`, `assistant` or
 `system` (a bank sync). User edits are recorded too, but the Audit page filters
-them out by default.
+them out by default. Its other tab lists every import review with its transcript.
 
 ## Assistant
 
@@ -165,12 +206,17 @@ goes in `apps/server/.env`, which is gitignored.
 
 **The agent has no tools except ours.** The SDK offers a model only the tools a
 request lists, and `assistant/tools.ts` is the only list, so there is no shell or
-filesystem to switch off. Reads are broad; writes are narrow on purpose —
-categorize a transaction and create a category. There is deliberately no tool
-that creates or deletes a transaction, account or connection: those record what a
-bank did, and the assistant gets opinions about them rather than authorship. It can read
-budgets and suggested transfers, but only the user sets or confirms them. Its
-writes to transactions are audited as `assistant`.
+filesystem to switch off. It decides what transactions were for: categories, rules
+and transfers. There is deliberately no tool that creates or deletes a transaction,
+account or connection: those record what a bank did, and the assistant gets opinions
+about them rather than authorship. It can read budgets, but only the user sets them.
+
+The same tools serve two scopes. A review gets the few it needs and has to give a
+confidence. The chat gets all of them, because the user is directing it and has to
+be able to have anything put right by talking. Every change goes through
+`review/actions.ts`, which records and audits it. Tool calls run one at a time: a
+model asks for several at once, and overlapping changes would be credited with each
+other's effects.
 
 A tool that cannot do what it was asked throws with an explanation. The SDK
 hands that to the model as a failed result, so it can correct itself instead of

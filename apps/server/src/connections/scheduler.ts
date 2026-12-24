@@ -31,6 +31,9 @@ export function startConnectionSync(app: FastifyInstance): void {
 
     try {
       const results = await syncAllConnections(context);
+      // Once every account is in, so both halves of a transfer are there. Also
+      // picks up anything an earlier review did not get to.
+      app.reviewer.start();
       const imported = results.reduce((total, result) => total + result.imported, 0);
       if (results.length > 0) {
         app.log.info({ connections: results.length, imported }, 'connection sync finished');

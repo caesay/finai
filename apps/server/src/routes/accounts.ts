@@ -61,6 +61,7 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
     if (!account) return notFound(reply, 'Account not found');
 
     await app.repositories.accounts.delete(id);
+    await app.repositories.decisions.closeOrphans();
     await app.repositories.audit.record({
       actor: 'user',
       entity: 'account',

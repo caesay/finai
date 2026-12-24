@@ -122,6 +122,8 @@ export interface Transaction {
   transfer: TransferLeg | null;
   /** A row in another account that looks like the other half of a transfer. */
   suggestedTransfer: TransferLeg | null;
+  /** The rule that chose the category, until something else changes it. */
+  rule: { id: string; name: string } | null;
   /** Identifier from the source system, used to skip duplicates on import. */
   externalId: string | null;
   notes: string | null;
@@ -198,7 +200,7 @@ export interface TransactionPage extends Page<Transaction> {
 
 export type AuditActor = 'user' | 'assistant' | 'system';
 
-export type AuditEntity = 'transaction' | 'account' | 'category' | 'budget';
+export type AuditEntity = 'transaction' | 'account' | 'category' | 'budget' | 'rule';
 
 export interface AuditChange {
   field: string;

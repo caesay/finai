@@ -1,5 +1,7 @@
-import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
 
+import { refreshAll } from '../lib/refresh.js';
 import { useChat, type ChatState } from './useChat.js';
 
 interface ChatController extends ChatState {
@@ -27,7 +29,10 @@ const OPEN_STORAGE_KEY = 'finai.chat.open';
  * edit it first.
  */
 export function ChatProvider({ children }: { children: ReactNode }) {
-  const chat = useChat();
+  const queryClient = useQueryClient();
+  // The assistant may have changed anything while answering.
+  const refresh = useCallback(() => void refreshAll(queryClient), [queryClient]);
+  const chat = useChat(refresh);
   const [isOpen, setOpen] = useState(() => localStorage.getItem(OPEN_STORAGE_KEY) === 'true');
   const [draft, setDraft] = useState('');
 

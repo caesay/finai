@@ -29,7 +29,15 @@ import {
 import { alias } from 'drizzle-orm/sqlite-core';
 
 import type { Db } from '../client.js';
-import { accounts, categories, dismissedTransfers, postings, transactions } from '../schema.js';
+import {
+  accounts,
+  categories,
+  dismissedTransfers,
+  postings,
+  reviewQueue,
+  rules,
+  transactions,
+} from '../schema.js';
 
 const DEFAULT_PAGE_SIZE = 25;
 const MAX_PAGE_SIZE = 200;
@@ -45,6 +53,32 @@ const otherAccount = alias(accounts, 'other_account');
 
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 type NewPosting = Omit<typeof postings.$inferInsert, 'transactionId'>;
+
+/** What a transaction's money was for, in enough detail to put it back. */
+export interface CategoryState {
+  splits: TransactionSplitInput[];
+  ruleId: string | null;
+}
+
+/** The parts of a transaction a rule looks at, cheap enough to load for all of them. */
+export interface RuleSubject {
+  id: string;
+  accountId: string;
+  accountBank: string;
+  accountName: string;
+  currency: string;
+  postedAt: string;
+  description: string;
+  notes: string | null;
+  amountMinor: number;
+  kind: string;
+  isTransfer: boolean;
+  splitCount: number;
+  /** null for a split or a transfer as well as for an uncategorized row. */
+  categoryId: string | null;
+  categoryName: string | null;
+  ruleId: string | null;
+}
 
 /** A change that would leave the books unbalanced. Fastify answers it with a 400. */
 export class LedgerError extends Error {
@@ -115,7 +149,16 @@ export class TransactionRepository {
     return transaction ?? null;
   }
 
-  async create(input: TransactionInput): Promise<Transaction> {
+  async getMany(ids: string[]): Promise<Transaction[]> {
+    if (ids.length === 0) return [];
+    const rows = await this.statementLines()
+      .where(inArray(postings.id, ids))
+      .orderBy(asc(postings.postedAt), asc(postings.id));
+    return this.hydrate(rows);
+  }
+
+  /** With `review`, the assistant is asked to look at it; see review/reviewer.ts. */
+  async create(input: TransactionInput, options?: { review: boolean }): Promise<Transaction> {
     const id = randomUUID();
     const splits = input.splits ?? [
       { categoryId: input.categoryId ?? null, amountMinor: input.amountMinor },
@@ -133,8 +176,9 @@ export class TransactionRepository {
           externalId: input.externalId ?? null,
           statementBalanceMinor: input.statementBalanceMinor ?? null,
         },
-        ...splits.map(toCategoryPosting),
+        ...splits.map((split) => toCategoryPosting(split)),
       ]);
+      if (options?.review) tx.insert(reviewQueue).values({ postingId: id }).run();
     });
 
     const created = await this.get(id);
@@ -181,6 +225,61 @@ export class TransactionRepository {
     });
 
     return this.get(id);
+  }
+
+  /** Sets what the money was for, and which rule said so if one did. */
+  async setCategory(id: string, state: CategoryState): Promise<void> {
+    this.db.transaction((tx) => {
+      const transactionId = transactionOf(tx, id);
+      if (accountPostings(tx, transactionId) > 1) {
+        throw new LedgerError('That is a transfer between two accounts, which has no category.');
+      }
+      replaceCategories(tx, transactionId, state.splits, state.ruleId);
+      touch(tx, transactionId);
+      assertBalanced(tx, transactionId);
+    });
+  }
+
+  /** What rules are matched against: the given rows, or every one there is. */
+  async ruleSubjects(ids?: string[]): Promise<RuleSubject[]> {
+    if (ids?.length === 0) return [];
+
+    const share = alias(postings, 'share');
+    const rows = await this.db
+      .select({
+        id: postings.id,
+        accountId: accounts.id,
+        accountBank: accounts.bank,
+        accountName: accounts.name,
+        currency: accounts.currency,
+        postedAt: sql<string>`${postings.postedAt}`,
+        description: sql<string>`${postings.description}`,
+        notes: postings.notes,
+        amountMinor: postings.amountMinor,
+        kind: transactions.kind,
+        splitCount: count(share.id),
+        categoryId: sql<string | null>`min(${share.categoryId})`,
+        categoryName: sql<string | null>`min(${categories.name})`,
+        ruleId: sql<string | null>`min(${share.ruleId})`,
+      })
+      .from(postings)
+      .innerJoin(transactions, eq(transactions.id, postings.transactionId))
+      .innerJoin(accounts, eq(accounts.id, postings.accountId))
+      .leftJoin(
+        share,
+        and(eq(share.transactionId, postings.transactionId), isNull(share.accountId)),
+      )
+      .leftJoin(categories, eq(categories.id, share.categoryId))
+      .where(ids ? inArray(postings.id, ids) : undefined)
+      .groupBy(postings.id)
+      .orderBy(desc(postings.postedAt), desc(postings.id));
+
+    return rows.map((row) => ({
+      ...row,
+      // Every transaction that is not a transfer has at least one of these.
+      isTransfer: row.splitCount === 0,
+      ...(row.splitCount > 1 ? { categoryId: null, categoryName: null, ruleId: null } : {}),
+    }));
   }
 
   async delete(id: string): Promise<boolean> {
@@ -299,6 +398,15 @@ export class TransactionRepository {
     await this.db.insert(dismissedTransfers).values({ postingA, postingB }).onConflictDoNothing();
   }
 
+  async isDismissed(id: string, otherId: string): Promise<boolean> {
+    const rows = await this.db.select().from(dismissedTransfers).where(dismissedPair(id, otherId));
+    return rows.length > 0;
+  }
+
+  async undismissTransfer(id: string, otherId: string): Promise<void> {
+    await this.db.delete(dismissedTransfers).where(dismissedPair(id, otherId));
+  }
+
   /** Returns the ids that already exist for the given account, for import dedupe. */
   async findExternalIds(accountId: string, externalIds: string[]): Promise<Set<string>> {
     if (externalIds.length === 0) return new Set();
@@ -374,9 +482,12 @@ export class TransactionRepository {
           categoryName: categories.name,
           categoryColor: categories.color,
           amountMinor: postings.amountMinor,
+          ruleId: rules.id,
+          ruleName: rules.name,
         })
         .from(postings)
         .leftJoin(categories, eq(categories.id, postings.categoryId))
+        .leftJoin(rules, eq(rules.id, postings.ruleId))
         .where(
           and(
             inArray(
@@ -398,7 +509,9 @@ export class TransactionRepository {
     ]);
 
     const splits = new Map<string, TransactionSplit[]>();
-    for (const { transactionId, amountMinor, ...category } of splitRows) {
+    const chosenBy = new Map<string, Transaction['rule']>();
+    for (const { transactionId, amountMinor, ruleId, ruleName, ...category } of splitRows) {
+      if (ruleId !== null) chosenBy.set(transactionId, { id: ruleId, name: ruleName ?? '' });
       const list = splits.get(transactionId) ?? [];
       list.push({ ...category, amountMinor: negate(amountMinor) });
       splits.set(transactionId, list);
@@ -411,6 +524,7 @@ export class TransactionRepository {
         row,
         splits.get(row.transactionId) ?? [],
         row.suggestedId === null ? null : (suggested.get(row.suggestedId) ?? null),
+        chosenBy.get(row.transactionId) ?? null,
       ),
     );
   }
@@ -423,10 +537,11 @@ function negate(amountMinor: number): number {
   return 0 - amountMinor;
 }
 
-function toCategoryPosting(split: TransactionSplitInput): NewPosting {
+function toCategoryPosting(split: TransactionSplitInput, ruleId: string | null = null): NewPosting {
   return {
     id: randomUUID(),
     categoryId: split.categoryId,
+    ruleId,
     amountMinor: negate(split.amountMinor),
   };
 }
@@ -446,12 +561,31 @@ function insertTransaction(tx: Tx, kind: string, legs: NewPosting[]): void {
   assertBalanced(tx, transactionId);
 }
 
-function replaceCategories(tx: Tx, transactionId: string, splits: TransactionSplitInput[]): void {
+function accountPostings(tx: Tx, transactionId: string): number {
+  const row = tx
+    .select({ value: count() })
+    .from(postings)
+    .where(and(eq(postings.transactionId, transactionId), isNotNull(postings.accountId)))
+    .get();
+  return row?.value ?? 0;
+}
+
+function dismissedPair(id: string, otherId: string): SQL | undefined {
+  const [postingA, postingB] = [id, otherId].sort() as [string, string];
+  return and(eq(dismissedTransfers.postingA, postingA), eq(dismissedTransfers.postingB, postingB));
+}
+
+function replaceCategories(
+  tx: Tx,
+  transactionId: string,
+  splits: TransactionSplitInput[],
+  ruleId: string | null = null,
+): void {
   tx.delete(postings)
     .where(and(eq(postings.transactionId, transactionId), isNull(postings.accountId)))
     .run();
   tx.insert(postings)
-    .values(splits.map((split) => ({ ...toCategoryPosting(split), transactionId })))
+    .values(splits.map((split) => ({ ...toCategoryPosting(split, ruleId), transactionId })))
     .run();
 }
 
@@ -622,6 +756,7 @@ function toTransaction(
   row: Row,
   splits: TransactionSplit[],
   suggestedTransferLeg: TransferLeg | null,
+  rule: Transaction['rule'],
 ): Transaction {
   const only = splits.length === 1 ? splits[0] : undefined;
 
@@ -645,6 +780,7 @@ function toTransaction(
             description: row.transferDescription ?? '',
           },
     suggestedTransfer: suggestedTransferLeg,
+    rule,
     externalId: row.externalId,
     notes: row.notes,
     statementBalanceMinor: row.statementBalanceMinor,

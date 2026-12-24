@@ -159,14 +159,17 @@ async function syncAccount(
       continue;
     }
 
-    await context.repositories.transactions.create({
-      accountId,
-      postedAt: row.postedAt,
-      description: row.description,
-      amountMinor: connection.settings.invertAmounts ? -row.amountMinor : row.amountMinor,
-      externalId: reference,
-      notes: row.notes,
-    });
+    await context.repositories.transactions.create(
+      {
+        accountId,
+        postedAt: row.postedAt,
+        description: row.description,
+        amountMinor: connection.settings.invertAmounts ? -row.amountMinor : row.amountMinor,
+        externalId: reference,
+        notes: row.notes,
+      },
+      { review: true },
+    );
 
     imported += 1;
   }

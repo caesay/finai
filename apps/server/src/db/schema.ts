@@ -42,6 +42,24 @@ export const transactions = sqliteTable('transactions', {
 });
 
 /**
+ * With a pattern, a rule categorizes transactions as they arrive; the newest
+ * match wins. Without one its note is guidance for the assistant.
+ */
+export const rules = sqliteTable('rules', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  /** A regular expression tested against the description and the notes, ignoring case. */
+  pattern: text('pattern'),
+  note: text('note'),
+  /** 'in', 'out', or null for either. */
+  direction: text('direction'),
+  accountId: text('account_id').references(() => accounts.id, { onDelete: 'cascade' }),
+  categoryId: text('category_id').references(() => categories.id, { onDelete: 'cascade' }),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+});
+
+/**
  * With `accountId` set, a posting is a line on that account's statement and the
  * bank columns are filled in. Without it, a posting is what the money was for:
  * a category, or nothing yet when both ids are null.
@@ -65,8 +83,11 @@ export const postings = sqliteTable(
     externalId: text('external_id'),
     /** Balance the statement reported after this row, when it carried one. */
     statementBalanceMinor: integer('statement_balance_minor'),
+    /** On a category's posting: the rule that chose it. */
+    ruleId: text('rule_id').references(() => rules.id, { onDelete: 'set null' }),
   },
   (table) => [
+    index('postings_rule_idx').on(table.ruleId),
     index('postings_transaction_idx').on(table.transactionId),
     index('postings_account_idx').on(table.accountId, table.postedAt),
     index('postings_category_idx').on(table.categoryId),
@@ -86,6 +107,91 @@ export const dismissedTransfers = sqliteTable(
       .references(() => postings.id, { onDelete: 'cascade' }),
   },
   (table) => [primaryKey({ columns: [table.postingA, table.postingB] })],
+);
+
+/** Account postings the assistant has not reviewed yet. */
+export const reviewQueue = sqliteTable('review_queue', {
+  postingId: text('posting_id')
+    .primaryKey()
+    .references(() => postings.id, { onDelete: 'cascade' }),
+});
+
+/** Each batch the assistant reviewed on its own, with the whole conversation. */
+export const reviewRuns = sqliteTable(
+  'review_runs',
+  {
+    id: text('id').primaryKey(),
+    startedAt: text('started_at').notNull(),
+    finishedAt: text('finished_at'),
+    status: text('status').notNull(),
+    model: text('model').notNull(),
+    transactionCount: integer('transaction_count').notNull(),
+    from: text('from_date').notNull(),
+    to: text('to_date').notNull(),
+    unresolved: integer('unresolved').notNull().default(0),
+    inputTokens: integer('input_tokens').notNull().default(0),
+    cachedInputTokens: integer('cached_input_tokens').notNull().default(0),
+    outputTokens: integer('output_tokens').notNull().default(0),
+    error: text('error'),
+    /** JSON array of ReviewEntry. */
+    transcriptJson: text('transcript_json').notNull().default('[]'),
+  },
+  (table) => [index('review_runs_started_idx').on(table.startedAt)],
+);
+
+/**
+ * What the assistant changed while reviewing an import, and how sure it was. `ruleId` and `categoryId` are
+ * deliberately not foreign keys, because a decision outlives both.
+ */
+export const decisions = sqliteTable(
+  'decisions',
+  {
+    id: text('id').primaryKey(),
+    createdAt: text('created_at').notNull(),
+    kind: text('kind').notNull(),
+    /** 0 to 100. */
+    confidence: integer('confidence').notNull(),
+    summary: text('summary').notNull(),
+    reason: text('reason').notNull(),
+    status: text('status').notNull(),
+    ruleId: text('rule_id'),
+    categoryId: text('category_id'),
+    /** RuleInput on either side of the decision, as JSON. */
+    ruleBeforeJson: text('rule_before_json'),
+    ruleAfterJson: text('rule_after_json'),
+    resolvedAt: text('resolved_at'),
+    resolvedBy: text('resolved_by'),
+    /** What the user said was wrong, when the chat replaced this decision. */
+    note: text('note'),
+    reviewRunId: text('review_run_id').references(() => reviewRuns.id),
+  },
+  (table) => [
+    index('decisions_run_idx').on(table.reviewRunId),
+    index('decisions_status_idx').on(table.status, table.confidence),
+    index('decisions_rule_idx').on(table.ruleId),
+  ],
+);
+
+/** What a decision did to each transaction, which is what undoing it needs. */
+export const decisionTransactions = sqliteTable(
+  'decision_transactions',
+  {
+    decisionId: text('decision_id')
+      .notNull()
+      .references(() => decisions.id, { onDelete: 'cascade' }),
+    postingId: text('posting_id')
+      .notNull()
+      .references(() => postings.id, { onDelete: 'cascade' }),
+    /** JSON of CategoryState. */
+    beforeJson: text('before_json').notNull(),
+    afterCategoryId: text('after_category_id'),
+    fromLabel: text('from_label'),
+    toLabel: text('to_label'),
+  },
+  (table) => [
+    primaryKey({ columns: [table.decisionId, table.postingId] }),
+    index('decision_transactions_posting_idx').on(table.postingId),
+  ],
 );
 
 /**

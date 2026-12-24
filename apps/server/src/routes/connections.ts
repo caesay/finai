@@ -268,6 +268,8 @@ export async function connectionRoutes(app: FastifyInstance): Promise<void> {
       id,
     );
 
+    app.reviewer.start();
+
     return result ?? notFound(reply, 'Connection not found');
   });
 }

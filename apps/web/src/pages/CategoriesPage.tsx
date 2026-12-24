@@ -153,7 +153,8 @@ function CategoryRow({
           className="button button--ghost"
           disabled={isDeleting}
           onClick={() => {
-            if (confirm(`Delete category "${category.name}"?`)) onDelete();
+            if (confirm(`Delete category "${category.name}"? Rules that use it go with it.`))
+              onDelete();
           }}
         >
           {isDeleting && <Spinner label="Deleting the category" />}

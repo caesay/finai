@@ -1,13 +1,16 @@
 import type { ReactNode } from 'react';
 import { NavLink } from 'react-router-dom';
 
+import { useReviewRefresh, useReviewStatus } from '../lib/review.js';
 import {
   AccountsIcon,
   AuditIcon,
   BudgetsIcon,
   CategoriesIcon,
   ConnectionsIcon,
+  DecisionsIcon,
   OverviewIcon,
+  RulesIcon,
   TransactionsIcon,
 } from './icons.js';
 
@@ -15,6 +18,8 @@ const NAV_ITEMS = [
   { to: '/', label: 'Overview', Icon: OverviewIcon, end: true },
   { to: '/accounts', label: 'Accounts', Icon: AccountsIcon, end: false },
   { to: '/transactions', label: 'Transactions', Icon: TransactionsIcon, end: false },
+  { to: '/decisions', label: 'Decisions', Icon: DecisionsIcon, end: false },
+  { to: '/rules', label: 'Rules', Icon: RulesIcon, end: false },
   { to: '/budgets', label: 'Budgets', Icon: BudgetsIcon, end: false },
   { to: '/connections', label: 'Connections', Icon: ConnectionsIcon, end: false },
   { to: '/categories', label: 'Categories', Icon: CategoriesIcon, end: false },
@@ -23,6 +28,9 @@ const NAV_ITEMS = [
 
 /** App chrome: permanent left sidebar plus the routed content column. */
 export function Shell({ children }: { children: ReactNode }) {
+  useReviewRefresh();
+  const openDecisions = useReviewStatus().data?.openDecisions ?? 0;
+
   return (
     <div className="shell">
       <nav className="sidebar">
@@ -40,6 +48,14 @@ export function Shell({ children }: { children: ReactNode }) {
               >
                 <Icon />
                 <span>{label}</span>
+                {to === '/decisions' && openDecisions > 0 && (
+                  <span
+                    className="label nav-item__count"
+                    aria-label={`${String(openDecisions)} waiting for you`}
+                  >
+                    {openDecisions}
+                  </span>
+                )}
               </NavLink>
             </li>
           ))}

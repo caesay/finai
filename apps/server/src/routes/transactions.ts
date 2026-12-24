@@ -51,6 +51,15 @@ const idParams = z.object({ id: z.string().uuid() });
 const otherSchema = z.object({ otherId: z.string().uuid() });
 
 export async function transactionRoutes(app: FastifyInstance): Promise<void> {
+  /** Your choice stands: the assistant neither overrides it nor asks about its own. */
+  const settledByUser = async (
+    ids: string[],
+    replaced: 'category' | 'everything',
+  ): Promise<void> => {
+    await app.repositories.reviewQueue.remove(ids);
+    await app.repositories.decisions.supersede(ids, replaced, { by: 'user' });
+  };
+
   app.get('/transactions', async (request) => {
     const query = querySchema.parse(request.query);
     return app.repositories.transactions.list(query);
@@ -68,7 +77,8 @@ export async function transactionRoutes(app: FastifyInstance): Promise<void> {
     const account = await app.repositories.accounts.get(input.accountId);
     if (!account) return badRequest(reply, 'Unknown account');
 
-    const created = await app.repositories.transactions.create(input);
+    const created = await app.repositories.transactions.create(input, needsReview(input));
+    app.reviewer.start();
 
     return reply.status(201).send(created);
   });
@@ -100,9 +110,13 @@ export async function transactionRoutes(app: FastifyInstance): Promise<void> {
       }
 
       imported.push(
-        await app.repositories.transactions.create({ ...row, accountId: input.accountId }),
+        await app.repositories.transactions.create(
+          { ...row, accountId: input.accountId },
+          needsReview(row),
+        ),
       );
     }
+    app.reviewer.start();
 
     return reply.status(201).send({ imported: imported.length, skipped, transactions: imported });
   });
@@ -116,6 +130,9 @@ export async function transactionRoutes(app: FastifyInstance): Promise<void> {
 
     const updated = await app.repositories.transactions.update(id, input);
     if (!updated) return notFound(reply, 'Transaction not found');
+    if (input.categoryId !== undefined || input.splits !== undefined) {
+      await settledByUser([id], 'category');
+    }
 
     const changes = diff(before, updated);
     if (changes.length > 0) {
@@ -143,6 +160,7 @@ export async function transactionRoutes(app: FastifyInstance): Promise<void> {
     const { otherId } = otherSchema.parse(request.body);
 
     const paired = await app.repositories.transactions.pairTransfer(id, otherId);
+    await settledByUser([id, otherId], 'everything');
     await app.repositories.audit.record({
       actor: 'user',
       entity: 'transaction',
@@ -157,8 +175,10 @@ export async function transactionRoutes(app: FastifyInstance): Promise<void> {
   app.delete('/transactions/:id/transfer', async (request, reply) => {
     const { id } = idParams.parse(request.params);
 
+    const before = await app.repositories.transactions.get(id);
     const separated = await app.repositories.transactions.unpairTransfer(id);
     if (!separated) return notFound(reply, 'Transaction not found');
+    await settledByUser([id, before?.transfer?.id ?? id], 'everything');
 
     await app.repositories.audit.record({
       actor: 'user',
@@ -192,6 +212,7 @@ export async function transactionRoutes(app: FastifyInstance): Promise<void> {
     if (!existing) return notFound(reply, 'Transaction not found');
 
     await app.repositories.transactions.delete(id);
+    await app.repositories.decisions.closeOrphans();
     await app.repositories.audit.record({
       actor: 'user',
       entity: 'transaction',
@@ -202,6 +223,11 @@ export async function transactionRoutes(app: FastifyInstance): Promise<void> {
 
     return reply.status(204).send();
   });
+}
+
+/** A transaction that arrives with a category has nothing left to decide. */
+function needsReview(input: { categoryId?: string | null; splits?: unknown }): { review: boolean } {
+  return { review: !input.categoryId && input.splits === undefined };
 }
 
 /** Names every category on a row, with amounts when there is more than one. */

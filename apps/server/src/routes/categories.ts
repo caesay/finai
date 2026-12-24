@@ -76,6 +76,7 @@ export async function categoryRoutes(app: FastifyInstance): Promise<void> {
     if (!category) return notFound(reply, 'Category not found');
 
     await app.repositories.categories.delete(id);
+    await app.repositories.decisions.closeOrphans();
     await app.repositories.audit.record({
       actor: 'user',
       entity: 'category',
