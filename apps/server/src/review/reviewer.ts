@@ -1,9 +1,12 @@
-import type { ReviewEntry, ReviewStatus } from '@finai/shared';
+import type { ReviewEntry, ReviewRunSummary, ReviewStatus, Transaction } from '@finai/shared';
 import { type ContentPart, generateText, isStepCount, type ModelMessage, type ToolSet } from 'ai';
 
 import { type Assistant, toAssistantError } from '../assistant/client.js';
-import { createTools } from '../assistant/tools.js';
+import { createSubscriptionTools, createTools } from '../assistant/tools.js';
 import type { Repositories } from '../db/repositories/index.js';
+import type { RateService } from '../rates/service.js';
+import { describeHistory, SCAN_INSTRUCTIONS } from '../subscriptions/prompt.js';
+import { matchPayments } from '../subscriptions/service.js';
 import { applyRules } from './apply.js';
 import { BATCH_SIZE, dayOf, takeBatch } from './batch.js';
 import { describeBatch, describeUnsettled, isUnsettled, REVIEW_INSTRUCTIONS } from './prompt.js';
@@ -22,6 +25,7 @@ const BATCH_TIMEOUT_MS = 20 * 60_000;
 export interface ReviewerDeps {
   repositories: Repositories;
   assistant: Assistant;
+  rates: RateService;
   log: {
     info: (context: unknown, message: string) => void;
     warn: (context: unknown, message: string) => void;
@@ -39,6 +43,8 @@ export class Reviewer {
   #running: Promise<void> | null = null;
   /** Set when more arrived while a review was finishing. */
   #again = false;
+  /** Set when a search through history for subscriptions was asked for, until it is over. */
+  #scanning = false;
   readonly #abort = new AbortController();
   #batch: ReviewStatus['batch'] = null;
   #error: string | null = null;
@@ -53,6 +59,12 @@ export class Reviewer {
     this.#running ??= this.#run();
   }
 
+  /** Looks through all of history for subscriptions, after any import that is waiting. */
+  findSubscriptions(): void {
+    this.#scanning = true;
+    this.start();
+  }
+
   /** Resolves when there is nothing in progress. */
   async idle(): Promise<void> {
     await this.#running;
@@ -65,9 +77,10 @@ export class Reviewer {
   }
 
   async status(): Promise<ReviewStatus> {
-    const [pending, openDecisions] = await Promise.all([
+    const [pending, openDecisions, suggestedSubscriptions] = await Promise.all([
       this.deps.repositories.reviewQueue.count(),
       this.deps.repositories.decisions.countOpen(),
+      this.deps.repositories.subscriptions.countSuggested(),
     ]);
     return {
       configured: this.deps.assistant.configured,
@@ -77,6 +90,8 @@ export class Reviewer {
       error: this.#error,
       unresolved: this.#unresolved,
       openDecisions,
+      scanning: this.#scanning,
+      suggestedSubscriptions,
     };
   }
 
@@ -86,7 +101,14 @@ export class Reviewer {
     try {
       while (this.#again && !this.#abort.signal.aborted) {
         this.#again = false;
+        // Limits on rules and subscriptions compare converted amounts.
+        await this.deps.rates.ensure();
+        await matchPayments(this.deps.repositories);
         await this.#drain();
+        if (this.#scanning) {
+          await this.#scan();
+          this.#scanning = false;
+        }
       }
     } catch (error) {
       if (!this.#abort.signal.aborted) {
@@ -96,6 +118,7 @@ export class Reviewer {
       }
     } finally {
       this.#batch = null;
+      this.#scanning = false;
       this.#running = null;
     }
   }
@@ -132,21 +155,58 @@ export class Reviewer {
    * The conversation is saved as it goes, so a failure can be looked into too.
    */
   async #review(ids: string[], batch: { from: string; to: string }): Promise<number> {
+    const { repositories } = this.deps;
+    return this.#record({ ...batch, kind: 'import', transactionCount: ids.length }, (runId) => ({
+      instructions: REVIEW_INSTRUCTIONS,
+      question: async () =>
+        describeBatch(repositories, await repositories.transactions.getMany(ids)),
+      tools: createTools(repositories, { source: 'review', runId, batch: new Set(ids) }),
+      unsettled: () => this.#unsettled(ids),
+    }));
+  }
+
+  /** Subscriptions are found import by import after this, which only covers what came before. */
+  async #scan(): Promise<void> {
+    const { repositories, assistant } = this.deps;
+    if (!assistant.configured || this.#abort.signal.aborted) return;
+
+    const rows = await repositories.transactions.ruleSubjects();
+    const [newest, oldest] = [rows[0], rows.at(-1)];
+    if (!newest || !oldest) return;
+
+    await this.#record(
+      {
+        kind: 'subscriptions',
+        from: dayOf(oldest),
+        to: dayOf(newest),
+        transactionCount: rows.length,
+      },
+      (runId) => ({
+        instructions: SCAN_INSTRUCTIONS,
+        question: () => describeHistory(repositories, rows),
+        tools: createSubscriptionTools(repositories, runId),
+        unsettled: () => Promise.resolve([]),
+      }),
+    );
+  }
+
+  /** Has a conversation and keeps all of it, along with how it ended. */
+  async #record(
+    run: Pick<ReviewRunSummary, 'kind' | 'from' | 'to' | 'transactionCount'>,
+    prepare: (runId: string) => Task,
+  ): Promise<number> {
     const { repositories, assistant, log } = this.deps;
-    const runId = await repositories.reviewRuns.start({
-      ...batch,
-      model: assistant.modelId,
-      transactionCount: ids.length,
-    });
-    const transcript: ReviewEntry[] = [{ type: 'prompt', text: REVIEW_INSTRUCTIONS }];
+    const runId = await repositories.reviewRuns.start({ ...run, model: assistant.modelId });
+    const task = prepare(runId);
+    const transcript: ReviewEntry[] = [{ type: 'prompt', text: task.instructions }];
     const usage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
 
     try {
-      const unresolved = await this.#converse(ids, runId, transcript, usage);
+      const unresolved = await this.#converse(task, runId, transcript, usage);
       await repositories.reviewRuns.save(runId, { status: 'done', unresolved });
       log.info(
-        { transactions: ids.length, unresolved, ...usage },
-        'reviewed imported transactions',
+        { kind: run.kind, transactions: run.transactionCount, unresolved, ...usage },
+        'review finished',
       );
       return unresolved;
     } catch (error) {
@@ -161,13 +221,12 @@ export class Reviewer {
   }
 
   async #converse(
-    ids: string[],
+    { instructions, question, tools, unsettled: findUnsettled }: Task,
     runId: string,
     transcript: ReviewEntry[],
     usage: { inputTokens: number; cachedInputTokens: number; outputTokens: number },
   ): Promise<number> {
     const { repositories, assistant } = this.deps;
-    const tools = createTools(repositories, { source: 'review', runId, batch: new Set(ids) });
     const signal = AbortSignal.any([this.#abort.signal, AbortSignal.timeout(BATCH_TIMEOUT_MS)]);
     const messages: ModelMessage[] = [];
 
@@ -177,12 +236,12 @@ export class Reviewer {
       await repositories.reviewRuns.save(runId, { transcript });
     };
 
-    await ask(await describeBatch(repositories, await repositories.transactions.getMany(ids)));
+    await ask(await question());
 
     for (let reminders = 0; ; reminders += 1) {
       const result = await generateText({
         model: assistant.model,
-        instructions: REVIEW_INSTRUCTIONS,
+        instructions,
         messages: [...messages],
         tools,
         stopWhen: isStepCount(MAX_STEPS),
@@ -197,7 +256,7 @@ export class Reviewer {
         },
       });
 
-      const unsettled = await this.#unsettled(ids);
+      const unsettled = await findUnsettled();
       if (unsettled.length === 0 || reminders === MAX_REMINDERS) return unsettled.length;
 
       messages.push(...result.responseMessages);
@@ -212,6 +271,15 @@ export class Reviewer {
     const rows = await transactions.getMany(ids.filter((id) => waiting.has(id)));
     return rows.filter(isUnsettled);
   }
+}
+
+interface Task {
+  instructions: string;
+  /** The first message, with everything it needs to begin. */
+  question: () => Promise<string>;
+  tools: ToolSet;
+  /** What it has left undone, to be reminded of. */
+  unsettled: () => Promise<Transaction[]>;
 }
 
 /** A step holds its tool calls and their results separately; a reader wants them together. */

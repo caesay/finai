@@ -6,6 +6,15 @@
  */
 
 import type { AccountConnection } from './connections.js';
+import type { TransactionSubscription } from './subscriptions.js';
+
+/** What everything is converted to, so that totals mean something. */
+export const HOME_CURRENCY = 'GBP';
+
+/** Converts an amount with the rate that came with it. null when there is no rate yet. */
+export function toHome(amountMinor: number, exchangeRate: number | null): number | null {
+  return exchangeRate === null ? null : Math.round(amountMinor * exchangeRate);
+}
 
 export type AccountType = 'checking' | 'savings' | 'credit' | 'investment' | 'cash';
 
@@ -30,6 +39,8 @@ export interface Account {
   openingBalanceMinor: number;
   /** openingBalanceMinor plus every transaction on the account. */
   balanceMinor: number;
+  /** The balance in HOME_CURRENCY at the latest rate. null when there is no rate. */
+  homeBalanceMinor: number | null;
   transactionCount: number;
   /** The remote account feeding this one, when it is fed by a connection. */
   connection: AccountConnection | null;
@@ -93,6 +104,9 @@ export interface TransferLeg {
   accountBank: string;
   postedAt: string;
   description: string;
+  /** Differs from the row's own when the money was exchanged on the way. */
+  amountMinor: number;
+  currency: string;
 }
 
 /**
@@ -111,8 +125,13 @@ export interface Transaction {
   /** ISO-8601 date the transaction hit the account. */
   postedAt: string;
   description: string;
+  /** In the account's own currency, as the bank reported it. */
   amountMinor: number;
   currency: string;
+  /** HOME_CURRENCY per unit of `currency` on the day. 1 for the home currency, null while unknown. */
+  exchangeRate: number | null;
+  /** The amount in HOME_CURRENCY at that rate. */
+  homeAmountMinor: number | null;
   /** The category, when there is exactly one. null for a split or a transfer. */
   categoryId: string | null;
   categoryName: string | null;
@@ -124,6 +143,8 @@ export interface Transaction {
   suggestedTransfer: TransferLeg | null;
   /** The rule that chose the category, until something else changes it. */
   rule: { id: string; name: string } | null;
+  /** The subscription this is a payment for. */
+  subscription: TransactionSubscription | null;
   /** Identifier from the source system, used to skip duplicates on import. */
   externalId: string | null;
   notes: string | null;
@@ -164,6 +185,7 @@ export interface TransactionQuery {
   uncategorized?: boolean;
   /** When true, only rows that look like half of a transfer. */
   possibleTransfers?: boolean;
+  subscriptionId?: string;
   /** Inclusive ISO date bounds. */
   from?: string;
   to?: string;
@@ -180,7 +202,8 @@ export interface Page<T> {
 }
 
 /**
- * Totals for the rows matching a transaction query, ignoring pagination.
+ * Totals for the rows matching a transaction query, ignoring pagination, in
+ * HOME_CURRENCY.
  *
  * Transfers are left out unless the query is for one account, since moving money
  * between accounts is neither income nor spending. With a category filter, only
@@ -190,6 +213,8 @@ export interface TransactionTotals {
   inMinor: number;
   outMinor: number;
   netMinor: number;
+  /** Rows left out because there is no exchange rate for their date yet. */
+  unconvertedCount: number;
 }
 
 export interface TransactionPage extends Page<Transaction> {
@@ -200,7 +225,8 @@ export interface TransactionPage extends Page<Transaction> {
 
 export type AuditActor = 'user' | 'assistant' | 'system';
 
-export type AuditEntity = 'transaction' | 'account' | 'category' | 'budget' | 'rule';
+export type AuditEntity =
+  'transaction' | 'account' | 'category' | 'budget' | 'rule' | 'subscription';
 
 export interface AuditChange {
   field: string;

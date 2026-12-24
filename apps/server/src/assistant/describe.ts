@@ -1,4 +1,10 @@
-import type { Decision, Rule, Transaction } from '@finai/shared';
+import {
+  type Decision,
+  HOME_CURRENCY,
+  type Rule,
+  type Subscription,
+  type Transaction,
+} from '@finai/shared';
 
 /**
  * How things are shown to the model: names instead of ids where it only reads
@@ -15,9 +21,11 @@ export function briefTransaction(transaction: Transaction): Record<string, unkno
     notes: transaction.notes,
     amountMinor: transaction.amountMinor,
     currency: transaction.currency,
+    homeAmountMinor: transaction.currency === HOME_CURRENCY ? null : transaction.homeAmountMinor,
     account: `${transaction.accountBank} — ${transaction.accountName}`,
     category: transaction.categoryName,
     byRule: rule?.name,
+    subscription: transaction.subscription?.name,
     splits:
       splits.length > 1
         ? splits.map((split) => ({
@@ -37,6 +45,8 @@ export function briefLeg(leg: NonNullable<Transaction['transfer']>): Record<stri
     date: leg.postedAt,
     description: leg.description,
     account: `${leg.accountBank} — ${leg.accountName}`,
+    amountMinor: leg.amountMinor,
+    currency: leg.currency,
   };
 }
 
@@ -52,6 +62,33 @@ export function briefRule(rule: Rule): Record<string, unknown> {
     maxAmountMinor: rule.maxAmountMinor,
     category: rule.categoryName,
     transactions: rule.pattern === null ? null : rule.transactionCount,
+  });
+}
+
+export function briefSubscription(subscription: Subscription): Record<string, unknown> {
+  const { cycle, lastPayment } = subscription;
+  return compact({
+    id: subscription.id,
+    name: subscription.name,
+    status: subscription.status,
+    amountMinor: subscription.amountMinor,
+    currency: subscription.currency,
+    cycle: `every ${String(cycle.count)} ${cycle.unit}`,
+    pattern: subscription.pattern,
+    account: subscription.accountName,
+    minAmountMinor: subscription.minAmountMinor,
+    maxAmountMinor: subscription.maxAmountMinor,
+    payments: subscription.paymentCount,
+    lastPayment: lastPayment && {
+      date: lastPayment.postedAt.slice(0, 10),
+      amountMinor: 0 - lastPayment.amountMinor,
+      currency: lastPayment.currency,
+    },
+    nextPayment: subscription.nextPaymentAt,
+    overdue: subscription.overdue || null,
+    chargedSinceArchived: subscription.chargedSinceArchived || null,
+    homeMonthlyMinor: subscription.homeMonthlyMinor,
+    notes: subscription.notes,
   });
 }
 

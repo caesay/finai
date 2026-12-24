@@ -1,7 +1,8 @@
 /**
  * Budget contracts.
  *
- * A budget belongs to a category, in one currency. Every budget starts from
+ * A budget belongs to a category, in HOME_CURRENCY, and spending in any other
+ * currency counts at the rate of its day. Every budget starts from
  * nothing on 1 January. A monthly one adds its amount at the start of each
  * month and an annual one adds all of it in January, so £100 a month and £1,200
  * a year come to the same total but run out at different speeds.
@@ -22,7 +23,6 @@ export interface BudgetAmount {
 export type BudgetScope = 'year' | 'month' | 'next-year';
 
 export interface BudgetAssignmentInput {
-  currency: string;
   /** YYYY-MM. */
   month: string;
   scope: BudgetScope;
@@ -71,9 +71,8 @@ export interface BudgetSetting {
 export interface BudgetMonth {
   /** YYYY-MM. */
   month: string;
-  currency: string;
-  /** Every currency an account is held in, most used first. */
-  currencies: string[];
+  /** Foreign postings this year left out because their exchange rate is not known yet. */
+  unconvertedCount: number;
   lines: BudgetLine[];
   /** Everything spent this month that no budget covers. */
   other: { spentMinor: number; categories: UnbudgetedLine[] };

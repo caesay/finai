@@ -23,12 +23,12 @@ export interface CategoryActivity {
   categoryId: string | null;
   outMinor: number;
   inMinor: number;
+  /** Postings left out of both, for want of an exchange rate. */
+  unconvertedCount: number;
 }
 
 export interface BudgetViewInput {
   month: string;
-  currency: string;
-  currencies: string[];
   categories: Category[];
   assignments: Map<string, Assignment[]>;
   /** The whole of the month's year. */
@@ -121,8 +121,7 @@ export function buildBudgetMonth(input: BudgetViewInput): BudgetMonth {
 
   return {
     month,
-    currency: input.currency,
-    currencies: input.currencies,
+    unconvertedCount: activity.reduce((total, row) => total + row.unconvertedCount, 0),
     lines,
     other: { spentMinor: otherMinor, categories: unbudgeted },
     spentMinor: lines.reduce((total, line) => total + line.spentMinor, otherMinor),

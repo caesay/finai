@@ -1,12 +1,20 @@
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 
+import { HOME_CURRENCY, type SubscriptionInput } from '@finai/shared';
 import type { Repositories } from '../db/repositories/index.js';
 import type { RuleSubject } from '../db/repositories/transactions.js';
 import { AssistantActions, type Scope } from '../review/actions.js';
 import { matching } from '../review/matching.js';
 import { undoDecision } from '../review/undo.js';
-import { briefDecision, briefLeg, briefRule, briefTransaction } from './describe.js';
+import { previewPayments } from '../subscriptions/service.js';
+import {
+  briefDecision,
+  briefLeg,
+  briefRule,
+  briefSubscription,
+  briefTransaction,
+} from './describe.js';
 
 /** Keeps a single tool result from swallowing the model's context. */
 const MAX_PAGE_SIZE = 200;
@@ -22,8 +30,8 @@ const EXAMPLES_PER_CATEGORY = 8;
  * so this file is the whole of its reach and reviewing it is how you know what
  * it can do.
  *
- * It decides what transactions were for: categories, rules and which rows are
- * transfers. All of that goes through AssistantActions. It cannot create, edit or delete a transaction, an
+ * It decides what transactions were for: categories, rules, subscriptions and
+ * which rows are transfers. All of that goes through AssistantActions. It cannot create, edit or delete a transaction, an
  * account or a connection, because those are records of what a bank did. Budgets
  * are the user's plans, so only the chat can set them.
  *
@@ -86,7 +94,7 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
     'list_transactions',
     {
       description:
-        "Transactions, newest first by default. Amounts are integer minor units and negative means money left the account. Search here to see how something was categorized before. `byRule` names the rule that chose the category. `yourUnconfirmedGuess` means you chose it yourself, with that confidence, and the user has not confirmed it. `transfer` is set when it moved money between two of the user's own accounts, which is neither income nor spending; `suggestedTransfer` is a row that might be the other half.",
+        "Transactions, newest first by default. Amounts are integer minor units and negative means money left the account. `homeAmountMinor` is the amount in GBP at that day's rate, given when the account is in another currency, and `totals` are in GBP. Search here to see how something was categorized before. `byRule` names the rule that chose the category. `yourUnconfirmedGuess` means you chose it yourself, with that confidence, and the user has not confirmed it. `transfer` is set when it moved money between two of the user's own accounts, which is neither income nor spending; `suggestedTransfer` is a row that might be the other half.",
       inputSchema: {
         page: z.number().int().min(1).optional(),
         pageSize: z.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
@@ -94,6 +102,7 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
         accountId: z.string().uuid().optional(),
         categoryId: z.string().uuid().optional(),
         uncategorized: z.boolean().optional(),
+        subscriptionId: z.string().uuid().optional().describe('Only payments for this one.'),
         possibleTransfers: z
           .boolean()
           .optional()
@@ -122,7 +131,7 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
     'find_transfer_candidates',
     {
       description:
-        'Rows in other accounts within 30 days that would exactly cancel a transaction out. Use it when something reads like a transfer but has no suggestedTransfer.',
+        'Rows in other accounts within 30 days that would cancel a transaction out: exactly in the same currency, or about the same value in another when money was exchanged. Use it when something reads like a transfer but has no suggestedTransfer.',
       inputSchema: { transactionId: z.string().uuid() },
     },
     async ({ transactionId }) =>
@@ -172,7 +181,7 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
   const amount = z.number().int().min(0).nullable().optional();
   const amounts = {
     minAmountMinor: amount.describe(
-      'Only amounts of at least this size, in minor units and ignoring the sign. Give the same figure as the maximum for an exact amount, which suits a subscription or rent; leave some room if the price drifts. Leave out for no limit.',
+      'Only amounts of at least this size, in minor units of GBP and ignoring the sign. Foreign amounts are converted first. Give the same figure as the maximum for an exact amount, which suits a subscription or rent; leave some room if the price drifts. Leave out for no limit.',
     ),
     maxAmountMinor: amount.describe('Only amounts of at most this size, in the same way.'),
   };
@@ -319,7 +328,7 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
     'pair_transfers',
     {
       description:
-        "Joins two rows into a transfer between the user's own accounts, so they no longer count as income and spending. The amounts have to cancel out exactly. Any category either row had is dropped.",
+        "Joins two rows into a transfer between the user's own accounts, so they no longer count as income and spending. The amounts have to cancel out exactly, or be worth about the same when the currencies differ. Any category either row had is dropped.",
       inputSchema: { pairs: z.array(z.object(pair)).min(1).max(MAX_PAGE_SIZE) },
     },
     async ({ pairs }) =>
@@ -357,6 +366,167 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
     },
     async ({ confidence, reason, ...input }) =>
       actions.createCategory(defined(input), { confidence, reason }),
+  );
+
+  /* ---------- subscriptions ---------- */
+
+  const cycle = z
+    .object({
+      unit: z.enum(['week', 'month', 'year']),
+      count: z.number().int().min(1).max(60),
+    })
+    .describe('How often it charges, e.g. {"unit": "month", "count": 3} for quarterly.');
+  const billed = {
+    amountMinor: z
+      .number()
+      .int()
+      .positive()
+      .describe('The latest price of one charge, in minor units.'),
+    currency: z.string().length(3).describe('What it is billed in, e.g. "GBP".'),
+    cycle,
+  };
+  const subscriptionName = z.string().trim().min(1).max(80);
+  const aboutIt = z.string().trim().min(1).max(2000).nullable().optional();
+  const newSubscription = {
+    name: subscriptionName.describe('The product, e.g. "AppleCare", or else the merchant.'),
+    ...billed,
+    pattern,
+    accountId,
+    ...amounts,
+    notes: aboutIt.describe('Anything worth keeping that the other fields do not say.'),
+  };
+
+  register(
+    'list_subscriptions',
+    {
+      description:
+        "Every subscription: 'suggested' waits for the user, 'live' is running, 'archived' has ended, and 'dismissed' is a suggestion the user turned down. `homeMonthlyMinor` is the cost in GBP spread over months. `overdue` means the payment that was due has not come, and `chargedSinceArchived` that it still charges.",
+      inputSchema: {},
+    },
+    async () => (await repositories.subscriptions.list()).map(briefSubscription),
+  );
+
+  register(
+    'preview_subscription',
+    {
+      description:
+        "Shows which past transactions a subscription would recognise as its payments, newest first, without changing anything. 'too-soon' ones fit but follow another too closely, and 'other-subscription' ones already belong to another. Do this before adding a subscription or changing how it recognises payments.",
+      inputSchema: {
+        pattern,
+        cycle,
+        accountId,
+        ...amounts,
+        subscriptionId: z.string().uuid().optional().describe('When changing an existing one.'),
+      },
+    },
+    async ({ subscriptionId, ...input }) =>
+      previewPayments(repositories, {
+        cycle: input.cycle,
+        ...matcherOf(input),
+        ...(subscriptionId === undefined ? {} : { subscriptionId }),
+      }),
+  );
+
+  const paymentsOf = async (id: string) => {
+    const { items } = await repositories.transactions.list({ subscriptionId: id, pageSize: 12 });
+    return items.map((item) => ({
+      date: item.postedAt,
+      description: item.description,
+      amountMinor: item.amountMinor,
+    }));
+  };
+
+  register(
+    chatting ? 'add_subscription' : 'suggest_subscription',
+    {
+      description: chatting
+        ? 'Adds a subscription the user told you about, as live. Its past payments are linked straight away, and later ones as they arrive. Leave the pattern out only if there is nothing to recognise it by.'
+        : 'Suggests a subscription to the user, with the payments it recognises linked to it.',
+      inputSchema: chatting
+        ? {
+            ...newSubscription,
+            pattern: pattern.nullable().optional(),
+            nextPaymentAt: z.iso
+              .date()
+              .nullable()
+              .optional()
+              .describe('Only needed while it has no payments.'),
+            ...judgement,
+          }
+        : { ...newSubscription, ...judgement },
+    },
+    async (raw) => {
+      const input = raw as z.infer<z.ZodObject<typeof newSubscription>> & {
+        nextPaymentAt?: string | null;
+        reason: string;
+        confidence?: number;
+      };
+      const subscription = await actions.addSubscription(
+        {
+          name: input.name,
+          amountMinor: input.amountMinor,
+          currency: input.currency.toUpperCase(),
+          cycle: input.cycle,
+          nextPaymentAt: input.nextPaymentAt ?? null,
+          notes: input.notes ?? null,
+          ...matcherOf(input),
+        },
+        { reason: input.reason, confidence: input.confidence },
+      );
+      return {
+        subscription: briefSubscription(subscription),
+        payments: await paymentsOf(subscription.id),
+      };
+    },
+  );
+
+  register(
+    'update_subscription',
+    {
+      description: `Changes a subscription${chatting ? '' : ' you suggested'}. Leave out whatever stays the same, and give null to remove a limit. Payments are matched again over all of history, except those linked or unlinked by hand.`,
+      inputSchema: {
+        subscriptionId: z.string().uuid(),
+        name: subscriptionName.optional(),
+        amountMinor: billed.amountMinor.optional(),
+        currency: billed.currency.optional(),
+        cycle: cycle.optional(),
+        pattern: pattern.nullable().optional(),
+        accountId,
+        ...amounts,
+        notes: aboutIt,
+      },
+    },
+    async ({ subscriptionId, ...changes }) => {
+      const given = defined(changes) as Partial<SubscriptionInput>;
+      const subscription = await actions.updateSubscription(subscriptionId, {
+        ...given,
+        ...(given.currency === undefined ? {} : { currency: given.currency.toUpperCase() }),
+      });
+      return {
+        subscription: briefSubscription(subscription),
+        payments: await paymentsOf(subscriptionId),
+      };
+    },
+  );
+
+  const payments = {
+    subscriptionId: z.string().uuid(),
+    transactionIds: z.array(z.string().uuid()).min(1).max(MAX_PAGE_SIZE),
+  };
+
+  register(
+    'link_subscription_payments',
+    {
+      description:
+        'Says that transactions are payments for a subscription that did not recognise them by itself.',
+      inputSchema: payments,
+    },
+    async ({ subscriptionId, transactionIds }) =>
+      eachOf(
+        transactionIds.map((id) => ({ id })),
+        async ({ id }) =>
+          (await actions.linkPayment(subscriptionId, id)).changed ? 'changed' : 'alreadyRight',
+      ),
   );
 
   if (!chatting) return tools;
@@ -544,10 +714,60 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
   );
 
   register(
+    'unlink_subscription_payments',
+    {
+      description:
+        'Says that transactions are not payments for a subscription, even though they look it. They stay unlinked. If many are wrong, change how it recognises payments instead.',
+      inputSchema: payments,
+    },
+    async ({ subscriptionId, transactionIds }) =>
+      eachOf(
+        transactionIds.map((id) => ({ id })),
+        async ({ id }) => {
+          await actions.unlinkPayment(subscriptionId, id);
+          return 'changed';
+        },
+      ),
+  );
+
+  register(
+    'set_subscription_status',
+    {
+      description:
+        "'live' accepts a suggestion or brings back an archived one, 'archived' is for one that has ended, and 'dismissed' turns a suggestion down for good.",
+      inputSchema: {
+        subscriptionIds: z.array(z.string().uuid()).min(1).max(MAX_PAGE_SIZE),
+        status: z.enum(['live', 'archived', 'dismissed']),
+      },
+    },
+    async ({ subscriptionIds, status }) =>
+      eachOf(
+        subscriptionIds.map((id) => ({ id })),
+        async ({ id }) => {
+          await actions.setSubscriptionStatus(id, status);
+          return 'changed';
+        },
+      ),
+  );
+
+  register(
+    'delete_subscription',
+    {
+      description:
+        'Deletes a subscription. Its transactions stay. One that has merely ended should be archived instead, which keeps its history.',
+      inputSchema: { subscriptionId: z.string().uuid() },
+    },
+    async ({ subscriptionId }) => {
+      await actions.deleteSubscription(subscriptionId);
+      return { deleted: true };
+    },
+  );
+
+  register(
     'list_accounts',
     {
       description:
-        'Every account, with its derived balance in integer minor units (pence/cents) and the state of the connection feeding it, if any.',
+        'Every account, with its derived balance in integer minor units (pence/cents) of its own currency, the same in GBP as `homeBalanceMinor`, and the state of the connection feeding it, if any.',
       inputSchema: {},
     },
     async () => repositories.accounts.list(),
@@ -557,20 +777,15 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
     'get_budgets',
     {
       description:
-        'Budgets for one month, and all spending in it. Budgets restart every January: monthly ones add their amount each month and carry the difference forward, annual ones have the full amount from the start. `availableMinor` is what is left and is negative when over budget. `other` is spending no budget covers. In these figures spending is positive. `settings` lists every budget there is, with any change already scheduled as `next`.',
+        'Budgets for one month, and all spending in it, in GBP; spending in other currencies is converted. Budgets restart every January: monthly ones add their amount each month and carry the difference forward, annual ones have the full amount from the start. `availableMinor` is what is left and is negative when over budget. `other` is spending no budget covers. In these figures spending is positive. `settings` lists every budget there is, with any change already scheduled as `next`.',
       inputSchema: {
         month: z
           .string()
           .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
           .describe('For example "2026-08".'),
-        currency: z
-          .string()
-          .length(3)
-          .optional()
-          .describe('Defaults to the one most accounts are held in.'),
       },
     },
-    async ({ month, currency }) => repositories.budgets.month(month, currency?.toUpperCase()),
+    async ({ month }) => repositories.budgets.month(month),
   );
 
   const budgetTiming = {
@@ -583,19 +798,14 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
       .describe(
         '"year" applies to the whole calendar year of that month, as if it had been so since January, which changes how much has built up to date. "month" applies from that month on and leaves earlier months alone. "next-year" starts the following January. Use "year" for a new budget and "month" for a change of mind, unless the user says otherwise.',
       ),
-    currency: z
-      .string()
-      .length(3)
-      .optional()
-      .describe('Defaults to the one most accounts are held in.'),
   };
 
   /** Shows the outcome rather than echoing the request, since scheduled changes can remain. */
-  const budgetsNow = async (month: string, currency: string, categoryIds: string[]) => {
-    const { settings, lines } = await repositories.budgets.month(month, currency);
+  const budgetsNow = async (month: string, categoryIds: string[]) => {
+    const { settings, lines } = await repositories.budgets.month(month);
     return {
       month,
-      currency,
+      currency: HOME_CURRENCY,
       budgets: categoryIds.map((id) => {
         const setting = settings.find((item) => item.categoryId === id);
         const line = lines.find((item) => item.categoryId === id);
@@ -607,16 +817,6 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
         };
       }),
     };
-  };
-
-  /** A budget in a currency no account uses would be saved and never seen. */
-  const budgetCurrency = async (month: string, asked: string | undefined): Promise<string> => {
-    const { currency, currencies } = await repositories.budgets.month(month);
-    const wanted = asked?.toUpperCase() ?? currency;
-    if (currencies.length > 0 && !currencies.includes(wanted)) {
-      throw new Error(`No account is held in ${wanted}, only in ${currencies.join(', ')}.`);
-    }
-    return wanted;
   };
 
   register(
@@ -642,13 +842,11 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
         ...budgetTiming,
       },
     },
-    async ({ budgets, month, scope: applies, currency: asked }) => {
-      const currency = await budgetCurrency(month, asked);
+    async ({ budgets, month, scope: applies }) => {
       const result = await eachOf(
         budgets.map((budget) => ({ ...budget, id: budget.categoryId })),
         async ({ categoryId, period, amountMinor }) => {
           await actions.assignBudget(categoryId, {
-            currency,
             month,
             scope: applies,
             amount: { period, amountMinor },
@@ -660,7 +858,6 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
         ...result,
         ...(await budgetsNow(
           month,
-          currency,
           budgets.map((budget) => budget.categoryId),
         )),
       };
@@ -677,16 +874,15 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
         ...budgetTiming,
       },
     },
-    async ({ categoryIds, month, scope: applies, currency: asked }) => {
-      const currency = await budgetCurrency(month, asked);
+    async ({ categoryIds, month, scope: applies }) => {
       const result = await eachOf(
         categoryIds.map((id) => ({ id })),
         async ({ id }) => {
-          await actions.assignBudget(id, { currency, month, scope: applies, amount: null });
+          await actions.assignBudget(id, { month, scope: applies, amount: null });
           return 'changed';
         },
       );
-      return { ...result, ...(await budgetsNow(month, currency, categoryIds)) };
+      return { ...result, ...(await budgetsNow(month, categoryIds)) };
     },
   );
 
@@ -708,7 +904,9 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
         page: z.number().int().min(1).optional(),
         pageSize: z.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
         actors: z.array(z.enum(['user', 'assistant', 'system'])).optional(),
-        entity: z.enum(['transaction', 'account', 'category', 'budget', 'rule']).optional(),
+        entity: z
+          .enum(['transaction', 'account', 'category', 'budget', 'rule', 'subscription'])
+          .optional(),
         entityId: z.string().optional(),
       },
     },
@@ -716,6 +914,35 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
   );
 
   return tools;
+}
+
+/** What a search through history for subscriptions needs, out of what a review has. */
+const SCAN_TOOLS = [
+  'list_transactions',
+  'list_subscriptions',
+  'preview_subscription',
+  'suggest_subscription',
+  'update_subscription',
+  'link_subscription_payments',
+];
+
+export function createSubscriptionTools(repositories: Repositories, runId: string): ToolSet {
+  const tools = createTools(repositories, { source: 'review', runId, batch: new Set() });
+  return Object.fromEntries(Object.entries(tools).filter(([name]) => SCAN_TOOLS.includes(name)));
+}
+
+function matcherOf(input: {
+  pattern?: string | null | undefined;
+  accountId?: string | null | undefined;
+  minAmountMinor?: number | null | undefined;
+  maxAmountMinor?: number | null | undefined;
+}): Pick<SubscriptionInput, 'pattern' | 'accountId' | 'minAmountMinor' | 'maxAmountMinor'> {
+  return {
+    pattern: input.pattern ?? null,
+    accountId: input.accountId ?? null,
+    minAmountMinor: input.minAmountMinor ?? null,
+    maxAmountMinor: input.maxAmountMinor ?? null,
+  };
 }
 
 const hexColor = z
@@ -818,6 +1045,7 @@ async function groupByCategory(
       ...(row.notes === null ? {} : { notes: row.notes }),
       amountMinor: row.amountMinor,
       currency: row.currency,
+      ...(row.currency === HOME_CURRENCY ? {} : { homeAmountMinor: row.homeAmountMinor }),
       account: `${row.accountBank} — ${row.accountName}`,
       ...guess(guesses, row.id),
     })),

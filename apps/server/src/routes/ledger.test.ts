@@ -93,7 +93,6 @@ async function budget(
   input: Partial<BudgetAssignmentInput> & Pick<BudgetAssignmentInput, 'amount'>,
 ): Promise<void> {
   const { status } = await request('PUT', `/budgets/${category.id}`, {
-    currency: 'GBP',
     month: '2026-01',
     scope: 'year',
     ...input,
@@ -101,8 +100,8 @@ async function budget(
   expect(status).toBe(200);
 }
 
-async function view(month: string, currency = 'GBP'): Promise<BudgetMonth> {
-  return (await request<BudgetMonth>('GET', `/budgets?month=${month}&currency=${currency}`)).body;
+async function view(month: string): Promise<BudgetMonth> {
+  return (await request<BudgetMonth>('GET', `/budgets?month=${month}`)).body;
 }
 
 async function line(category: Category, month: string): Promise<BudgetLine | undefined> {
@@ -149,7 +148,12 @@ test('a confirmed transfer is neither income nor spending, and balances do not m
   // Both statements still show their own line.
   const all = await list();
   expect(all.total).toBe(3);
-  expect(all.totals).toEqual({ inMinor: 0, outMinor: -900, netMinor: -900 });
+  expect(all.totals).toEqual({
+    inMinor: 0,
+    outMinor: -900,
+    netMinor: -900,
+    unconvertedCount: 0,
+  });
   expect((await list(`?accountId=${savings.id}`)).totals.inMinor).toBe(50_000);
   expect((await list('?uncategorized=true')).total).toBe(1);
   expect((await list('?possibleTransfers=true')).total).toBe(0);
@@ -186,7 +190,7 @@ test('a dismissed pair is not suggested again but can still be paired by hand', 
   expect(candidates.body.map((leg) => leg.id)).toEqual([into.id]);
 });
 
-test('only opposite amounts in two accounts of one currency can be a transfer', async () => {
+test('only opposite amounts in two accounts can be a transfer', async () => {
   const euros = await app.repositories.accounts.create({
     bank: 'N26',
     name: 'Euro',
@@ -195,10 +199,10 @@ test('only opposite amounts in two accounts of one currency can be a transfer', 
   const out = await add({ amountMinor: -500 });
   const sameAccount = await add({ amountMinor: 500 });
   const wrongAmount = await add({ accountId: savings.id, amountMinor: 499 });
-  const wrongCurrency = await add({ accountId: euros.id, amountMinor: 500 });
+  const wrongDirection = await add({ accountId: euros.id, amountMinor: -500 });
 
   expect((await list('?possibleTransfers=true')).total).toBe(0);
-  for (const candidate of [sameAccount, wrongAmount, wrongCurrency]) {
+  for (const candidate of [sameAccount, wrongAmount, wrongDirection]) {
     const { status } = await request('POST', `/transactions/${out.id}/transfer`, {
       otherId: candidate.id,
     });
@@ -383,7 +387,6 @@ test('correcting a year that is over leaves the current one alone', async () => 
     budgets.assign(
       groceries.id,
       {
-        currency: 'GBP',
         month,
         scope: 'year',
         amount: { period: 'monthly', amountMinor },
@@ -421,7 +424,6 @@ test('spending from before a budget started does not count against it', async ()
 
 test('income cannot be budgeted, and a budgeted category cannot become income', async () => {
   const refused = await request('PUT', `/budgets/${income.id}`, {
-    currency: 'GBP',
     month: '2026-01',
     scope: 'year',
     amount: { period: 'monthly', amountMinor: 1 },
@@ -433,18 +435,88 @@ test('income cannot be budgeted, and a budgeted category cannot become income', 
   expect(changed.status).toBe(409);
 });
 
-test('budgets are kept per currency', async () => {
-  const euros = await app.repositories.accounts.create({
-    bank: 'N26',
-    name: 'Euro',
+/* ---------- other currencies ---------- */
+
+async function euroAccount(): Promise<Account> {
+  await app.repositories.exchangeRates.save('2026-01-15', new Map([['EUR', 0.8]]));
+  return app.repositories.accounts.create({ bank: 'N26', name: 'Euro', currency: 'EUR' });
+}
+
+test('foreign amounts keep their own figure and are totalled in pounds', async () => {
+  const euros = await euroAccount();
+  await add({ amountMinor: -1_000 });
+  const foreign = await add({ accountId: euros.id, amountMinor: -999 });
+  const unknown = await add({ accountId: euros.id, amountMinor: -50, postedAt: '2026-01-16' });
+
+  expect(foreign).toMatchObject({ amountMinor: -999, currency: 'EUR', homeAmountMinor: -799 });
+  expect(unknown).toMatchObject({ exchangeRate: null, homeAmountMinor: null });
+  expect((await list()).totals).toEqual({
+    inMinor: 0,
+    outMinor: -1_799,
+    netMinor: -1_799,
+    unconvertedCount: 1,
+  });
+  const sorted = await list('?sort=amountMinor&direction=asc');
+  expect(sorted.items.map((item) => item.amountMinor)).toEqual([-1_000, -999, -50]);
+
+  const account = await app.repositories.accounts.get(euros.id);
+  expect(account).toMatchObject({ balanceMinor: -1_049, homeBalanceMinor: -839 });
+});
+
+test('foreign spending counts against a budget at the rate of its day', async () => {
+  const euros = await euroAccount();
+  await budget(groceries, { amount: { period: 'monthly', amountMinor: 400 } });
+  await add({ accountId: euros.id, amountMinor: -100, categoryId: groceries.id });
+  await add({
+    accountId: euros.id,
+    amountMinor: -100,
+    categoryId: groceries.id,
+    postedAt: '2026-01-20',
+  });
+
+  expect((await line(groceries, '2026-01'))?.spentMinor).toBe(80);
+  expect((await view('2026-01')).unconvertedCount).toBe(1);
+});
+
+test('money exchanged between two accounts can be suggested, paired and taken apart', async () => {
+  const euros = await euroAccount();
+  const out = await add({ accountId: euros.id, amountMinor: -10_000, categoryId: groceries.id });
+  const into = await add({ amountMinor: 7_900, postedAt: '2026-01-16' });
+  const unrelated = await add({ amountMinor: 6_000 });
+
+  expect((await app.repositories.transactions.get(into.id))?.suggestedTransfer).toMatchObject({
+    id: out.id,
+    amountMinor: -10_000,
     currency: 'EUR',
   });
-  await budget(groceries, { amount: { period: 'monthly', amountMinor: 400 } });
-  await add({ accountId: euros.id, amountMinor: -70, categoryId: groceries.id });
 
-  expect((await view('2026-01')).spentMinor).toBe(0);
-  const inEuros = await view('2026-01', 'EUR');
-  expect(inEuros.lines).toHaveLength(0);
-  expect(inEuros.other.spentMinor).toBe(70);
-  expect(inEuros.currencies).toEqual(['GBP', 'EUR']);
+  const refused = await request('POST', `/transactions/${out.id}/transfer`, {
+    otherId: unrelated.id,
+  });
+  expect(refused.status).toBe(400);
+
+  const before = await balances();
+  await request('POST', `/transactions/${out.id}/transfer`, { otherId: into.id });
+  expect(await balances()).toEqual(before);
+  expect((await list()).totals).toMatchObject({ inMinor: 6_000, outMinor: 0 });
+  const refusedChange = await request('PATCH', `/accounts/${euros.id}`, { currency: 'GBP' });
+  expect(refusedChange.status).toBe(400);
+
+  await request('DELETE', `/transactions/${out.id}/transfer`);
+  const apart = await app.repositories.transactions.get(into.id);
+  expect(apart).toMatchObject({ transfer: null, amountMinor: 7_900 });
+  expect(apart?.splits).toMatchObject([{ categoryId: null, amountMinor: 7_900 }]);
+  expect(await balances()).toEqual(before);
+});
+
+test('deleting one side of an exchange leaves the other balanced in its own currency', async () => {
+  const euros = await euroAccount();
+  const out = await add({ accountId: euros.id, amountMinor: -10_000 });
+  const into = await add({ amountMinor: 7_900 });
+  await request('POST', `/transactions/${out.id}/transfer`, { otherId: into.id });
+
+  await request('DELETE', `/accounts/${euros.id}`);
+  const left = await app.repositories.transactions.get(into.id);
+  expect(left).toMatchObject({ amountMinor: 7_900, transfer: null });
+  expect(left?.splits).toMatchObject([{ amountMinor: 7_900 }]);
 });

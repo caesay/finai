@@ -22,7 +22,7 @@ export function ReviewRunsPage() {
     <>
       <PageHeader
         title="Audit"
-        description="Each time the assistant reviewed an import, with the whole conversation."
+        description="Each time the assistant reviewed an import or looked for subscriptions, with the whole conversation."
       />
       <AuditTabs />
 
@@ -46,6 +46,9 @@ export function ReviewRunsPage() {
               <tr key={run.id}>
                 <td className="mono nowrap">{formatDateTime(run.startedAt)}</td>
                 <td>
+                  {run.kind === 'subscriptions' && (
+                    <span className="chip chip--ai">subscription search</span>
+                  )}{' '}
                   {run.transactionCount} <span className="dim">from {dateRange(run)}</span>
                 </td>
                 <td className="mono td--number">{run.decisionCount}</td>

@@ -1,4 +1,9 @@
-import type { AuditActor, BudgetAmount, BudgetAssignmentInput } from '@finai/shared';
+import {
+  type AuditActor,
+  type BudgetAmount,
+  type BudgetAssignmentInput,
+  HOME_CURRENCY,
+} from '@finai/shared';
 
 import type { Repositories } from '../db/repositories/index.js';
 
@@ -26,14 +31,14 @@ export async function assignBudget(
     entity: 'budget',
     entityId: categoryId,
     action: input.amount === null ? 'delete' : 'update',
-    summary: `${describeChange(category.name, input.amount, input.currency)} ${describeScope(input)}`,
+    summary: `${describeChange(category.name, input.amount)} ${describeScope(input)}`,
   });
 }
 
-function describeChange(name: string, amount: BudgetAmount | null, currency: string): string {
+function describeChange(name: string, amount: BudgetAmount | null): string {
   if (amount === null) return `Stopped the ${name} budget`;
   const figure = (amount.amountMinor / 100).toFixed(2);
-  return `Set the ${name} budget to ${figure} ${currency} ${amount.period === 'monthly' ? 'a month' : 'a year'}`;
+  return `Set the ${name} budget to ${figure} ${HOME_CURRENCY} ${amount.period === 'monthly' ? 'a month' : 'a year'}`;
 }
 
 function describeScope({ scope, month }: BudgetAssignmentInput): string {

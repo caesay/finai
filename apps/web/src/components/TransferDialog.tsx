@@ -47,7 +47,10 @@ export function TransferDialog({
         <>
           <p>
             Paired with “{transfer.description}” on {formatDate(transfer.postedAt)} in{' '}
-            {transfer.accountBank} — {transfer.accountName}.
+            {transfer.accountBank} — {transfer.accountName}
+            {transfer.currency !== transaction.currency &&
+              `, as ${formatMoney(transfer.amountMinor, transfer.currency)}`}
+            .
           </p>
           <p className="dim">
             Unpairing turns these back into two separate transactions, both uncategorized.
@@ -75,8 +78,8 @@ export function TransferDialog({
           {candidates.isError && <p className="error">{candidates.error.message}</p>}
           {candidates.data?.length === 0 && (
             <p>
-              No other account has {formatMoney(0 - transaction.amountMinor, transaction.currency)}{' '}
-              within 30 days of this.
+              No other account has {formatMoney(0 - transaction.amountMinor, transaction.currency)},
+              or about as much in another currency, within 30 days of this.
             </p>
           )}
 
@@ -87,6 +90,8 @@ export function TransferDialog({
                   <span>{leg.description}</span>
                   <span className="label">
                     {formatDate(leg.postedAt)} · {leg.accountBank} — {leg.accountName}
+                    {leg.currency !== transaction.currency &&
+                      ` · ${formatMoney(leg.amountMinor, leg.currency)}`}
                   </span>
                 </div>
                 <button

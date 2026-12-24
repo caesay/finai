@@ -18,6 +18,7 @@ const querySchema = z.object({
     .enum(['true', 'false'])
     .transform((value) => value === 'true')
     .optional(),
+  subscriptionId: z.string().uuid().optional(),
   from: z.string().optional(),
   to: z.string().optional(),
   sort: z.enum(['postedAt', 'amountMinor', 'description']).optional(),

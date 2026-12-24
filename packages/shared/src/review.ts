@@ -29,7 +29,7 @@ export interface RuleInput {
   /** null matches every account. */
   accountId: string | null;
   /**
-   * Inclusive limits on the size of the amount, whichever way it went, so never
+   * Inclusive limits on the size of the amount in HOME_CURRENCY, whichever way it went, so never
    * negative. The same figure in both is an exact amount; null is no limit.
    */
   minAmountMinor: number | null;
@@ -147,6 +147,9 @@ export interface ReviewStatus {
   /** Transactions the last review could not settle on a category for. */
   unresolved: number;
   openDecisions: number;
+  /** Looking through all of history for subscriptions, or about to. */
+  scanning: boolean;
+  suggestedSubscriptions: number;
 }
 
 /* ---------- runs ---------- */
@@ -154,9 +157,13 @@ export interface ReviewStatus {
 /** 'failed' leaves its transactions waiting, to be reviewed again. */
 export type ReviewRunStatus = 'running' | 'done' | 'failed';
 
-/** One batch of an import, reviewed by the assistant on its own. */
+/** An import being reviewed, or a search through history for subscriptions. */
+export type ReviewRunKind = 'import' | 'subscriptions';
+
+/** One piece of work the assistant did on its own, usually one batch of an import. */
 export interface ReviewRunSummary {
   id: string;
+  kind: ReviewRunKind;
   startedAt: string;
   finishedAt: string | null;
   status: ReviewRunStatus;

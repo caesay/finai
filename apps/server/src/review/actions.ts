@@ -7,6 +7,8 @@ import type {
   DecisionKind,
   Rule,
   RuleInput,
+  Subscription,
+  SubscriptionInput,
   Transaction,
   TransactionSplitInput,
 } from '@finai/shared';
@@ -16,6 +18,13 @@ import type { DecisionEffect, DecisionInput, Resolution } from '../db/repositori
 import type { Repositories } from '../db/repositories/index.js';
 import { isAutomatic, toRuleInput } from '../db/repositories/rules.js';
 import type { CategoryState, RuleSubject } from '../db/repositories/transactions.js';
+import {
+  createSubscription,
+  deleteSubscription,
+  setPayment,
+  setSubscriptionStatus,
+  updateSubscription,
+} from '../subscriptions/service.js';
 import { applyRules, canCategorize } from './apply.js';
 import { matching } from './matching.js';
 
@@ -357,7 +366,88 @@ export class AssistantActions {
     await assignBudget(this.repositories, categoryId, input, 'assistant');
   }
 
+  /** A suggestion when it was the assistant's own idea; live when the user asked for it. */
+  async addSubscription(input: SubscriptionInput, judgement: Judgement): Promise<Subscription> {
+    const known = (await this.repositories.subscriptions.list()).find(
+      (item) => item.name.toLowerCase() === input.name.toLowerCase(),
+    );
+    if (this.scope.source === 'chat') {
+      if (known && known.status !== 'dismissed') {
+        throw new Error(`There is already one called ${known.name} (${known.id}).`);
+      }
+      return createSubscription(this.repositories, input, 'assistant');
+    }
+
+    const { reason, confidence } = judgement;
+    if (confidence === undefined) throw new Error('A suggestion needs a confidence.');
+    if (known) {
+      throw new Error(`${known.name} (${known.id}) is already known, as ${known.status}.`);
+    }
+    const suggested = await createSubscription(this.repositories, input, 'assistant', {
+      reason,
+      confidence,
+    });
+    if (suggested.paymentCount === 0) {
+      await this.repositories.subscriptions.delete(suggested.id);
+      throw new Error(
+        'That matches no payment that is still free, so there is nothing to show for it. Check it with preview_subscription.',
+      );
+    }
+    return suggested;
+  }
+
+  /** On its own the assistant may only improve what it suggested itself. */
+  async updateSubscription(id: string, changes: Partial<SubscriptionInput>): Promise<Subscription> {
+    const subscription = await this.subscription(id);
+    if (this.scope.source === 'review' && subscription.status !== 'suggested') {
+      throw new Error(`${subscription.name} is the user's own, so only they can have it changed.`);
+    }
+    return updateSubscription(this.repositories, id, changes, 'assistant');
+  }
+
+  async linkPayment(id: string, transactionId: string): Promise<{ changed: boolean }> {
+    const subscription = await this.subscription(id);
+    const transaction = await this.transaction(transactionId);
+    if (transaction.subscription?.id === id) return { changed: false };
+
+    if (this.scope.source === 'review') {
+      if (transaction.subscription) {
+        throw new Error(`That is already a payment for ${transaction.subscription.name}.`);
+      }
+      const links = await this.repositories.subscriptions.links();
+      if (links.some((link) => link.subscriptionId === id && link.postingId === transactionId)) {
+        throw new Error(
+          `The user has already said that is not a payment for ${subscription.name}.`,
+        );
+      }
+    }
+    await setPayment(this.repositories, id, transactionId, true, 'assistant');
+    return { changed: true };
+  }
+
+  /** The rest is chat only. */
+  async unlinkPayment(id: string, transactionId: string): Promise<void> {
+    await setPayment(this.repositories, id, transactionId, false, 'assistant');
+  }
+
+  async setSubscriptionStatus(
+    id: string,
+    status: 'live' | 'archived' | 'dismissed',
+  ): Promise<Subscription> {
+    return setSubscriptionStatus(this.repositories, id, status, 'assistant');
+  }
+
+  async deleteSubscription(id: string): Promise<void> {
+    await deleteSubscription(this.repositories, id, 'assistant');
+  }
+
   /* ---------- helpers ---------- */
+
+  private async subscription(id: string): Promise<Subscription> {
+    const subscription = await this.repositories.subscriptions.get(id);
+    if (!subscription) throw new Error(`No subscription with id ${id}`);
+    return subscription;
+  }
 
   private resolution({ reason }: Judgement): Resolution {
     return this.scope.source === 'chat' ? { by: 'user', note: reason } : { by: 'assistant' };

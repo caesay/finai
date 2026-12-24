@@ -14,6 +14,8 @@ import { OverviewPage } from './pages/OverviewPage.js';
 import { ReviewRunPage } from './pages/ReviewRunPage.js';
 import { ReviewRunsPage } from './pages/ReviewRunsPage.js';
 import { RulesPage } from './pages/RulesPage.js';
+import { SubscriptionPage } from './pages/SubscriptionPage.js';
+import { SubscriptionsPage } from './pages/SubscriptionsPage.js';
 import { TransactionsPage } from './pages/TransactionsPage.js';
 
 export function App() {
@@ -27,6 +29,8 @@ export function App() {
           <Route path="/decisions" element={<DecisionsPage />} />
           <Route path="/rules" element={<RulesPage />} />
           <Route path="/budgets" element={<BudgetsPage />} />
+          <Route path="/subscriptions" element={<SubscriptionsPage />} />
+          <Route path="/subscriptions/:id" element={<SubscriptionPage />} />
           <Route path="/connections" element={<ConnectionsPage />} />
           <Route path="/connections/:id/review" element={<ConnectionReviewPage />} />
           <Route path="/categories" element={<CategoriesPage />} />

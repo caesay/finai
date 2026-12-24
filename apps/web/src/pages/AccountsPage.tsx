@@ -1,5 +1,5 @@
 import type { AccountConnection, AccountType } from '@finai/shared';
-import { ACCOUNT_TYPES } from '@finai/shared';
+import { ACCOUNT_TYPES, HOME_CURRENCY } from '@finai/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -59,6 +59,13 @@ export function AccountsPage() {
                 className={`card__amount mono ${account.balanceMinor < 0 ? 'amount--negative' : ''}`}
               >
                 {formatMoney(account.balanceMinor, account.currency)}
+                {account.currency !== HOME_CURRENCY && (
+                  <span className="dim cell-note account-balance__home">
+                    {account.homeBalanceMinor === null
+                      ? 'no rate yet'
+                      : formatMoney(account.homeBalanceMinor, HOME_CURRENCY)}
+                  </span>
+                )}
               </span>
 
               <div className="card__actions">

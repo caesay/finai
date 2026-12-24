@@ -76,20 +76,27 @@ const REVIEW_TOOLS = [
   'delete_rule',
   'find_transfer_candidates',
   'keep_separate',
+  'link_subscription_payments',
   'list_categories',
   'list_rules',
+  'list_subscriptions',
   'list_transactions',
   'pair_transfers',
   'preview_rule',
+  'preview_subscription',
+  'suggest_subscription',
   'update_rule',
+  'update_subscription',
 ];
 
 const CHAT_TOOLS = [
-  ...REVIEW_TOOLS,
+  ...REVIEW_TOOLS.filter((name) => name !== 'suggest_subscription'),
   'add_guidance',
+  'add_subscription',
   'apply_rule',
   'delete_budgets',
   'delete_category',
+  'delete_subscription',
   'get_budgets',
   'get_decision',
   'list_accounts',
@@ -98,8 +105,10 @@ const CHAT_TOOLS = [
   'list_decisions',
   'resolve_decisions',
   'set_budgets',
+  'set_subscription_status',
   'split_transaction',
   'undo_decisions',
+  'unlink_subscription_payments',
   'unpair_transfer',
   'update_category',
 ].sort();
@@ -248,12 +257,4 @@ test('a budget that would make no sense is refused, without losing the others', 
   expect(result.changed).toBe(1);
   expect(result.failed?.[0]).toMatchObject({ id: income.categoryId });
   expect((await budgetIn('2026-08', 'Health'))?.amountMinor).toBe(5_000);
-
-  await expect(
-    call('set_budgets', {
-      ...timing,
-      currency: 'USD',
-      budgets: [{ ...health, amountMinor: 100 }],
-    }),
-  ).rejects.toThrow('No account is held in USD');
 });

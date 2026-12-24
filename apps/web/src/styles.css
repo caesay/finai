@@ -1050,6 +1050,67 @@ tr:hover .icon-button,
   white-space: pre-wrap;
 }
 
+/* ---------- subscriptions ---------- */
+
+.home-money {
+  display: inline-flex;
+  flex-direction: column;
+}
+
+.td--number .home-money {
+  align-items: flex-end;
+}
+
+.account-balance__home {
+  display: block;
+  text-align: right;
+}
+
+.subscription-chip {
+  align-self: flex-start;
+  text-decoration: none;
+}
+
+.subscription-chip:hover {
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.subscription-link {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.subscription-link:hover {
+  color: var(--accent);
+}
+
+.subscription-row {
+  cursor: pointer;
+}
+
+.chip--warning {
+  border-color: var(--warning);
+  color: var(--warning);
+}
+
+.tab__count {
+  margin-left: 0.375rem;
+  color: var(--fg-faint);
+}
+
+button.tab {
+  border-width: 0 0 1px;
+  background: none;
+  cursor: pointer;
+}
+
+.subscription-preview {
+  max-height: 16rem;
+  overflow: auto;
+}
+
 /* ---------- status dot ---------- */
 
 .status {

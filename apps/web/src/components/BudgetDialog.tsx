@@ -6,6 +6,7 @@ import type {
   BudgetSetting,
   Category,
 } from '@finai/shared';
+import { HOME_CURRENCY } from '@finai/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 
@@ -65,14 +66,12 @@ export function BudgetDialog({ view, onClose }: { view: BudgetMonth; onClose: ()
                 {setting.categoryName}
               </span>
               <span className="dim">
-                {setting.current
-                  ? describeAmount(setting.current, view.currency)
-                  : 'not running this month'}
+                {setting.current ? describeAmount(setting.current) : 'not running this month'}
               </span>
               {setting.next && (
                 <span className="label">
                   {setting.next.amount
-                    ? `${describeAmount(setting.next.amount, view.currency)} from ${formatMonth(setting.next.month)}`
+                    ? `${describeAmount(setting.next.amount)} from ${formatMonth(setting.next.month)}`
                     : `stops in ${formatMonth(setting.next.month)}`}
                 </span>
               )}
@@ -125,7 +124,6 @@ function BudgetForm({
   const assign = useMutation({
     mutationFn: (next: BudgetAmount | null) =>
       assignBudget(categoryId, {
-        currency: view.currency,
         month: view.month,
         scope,
         amount: next,
@@ -171,7 +169,7 @@ function BudgetForm({
         )}
 
         <label className="field field--narrow">
-          <span className="label">amount ({view.currency})</span>
+          <span className="label">amount ({HOME_CURRENCY})</span>
           <input
             value={amount}
             onChange={(event) => setAmount(event.target.value)}
@@ -212,8 +210,8 @@ function BudgetForm({
             {' '}
             Same total as{' '}
             {period === 'monthly'
-              ? `${formatMoney(amountMinor * 12, view.currency)} a year.`
-              : `${formatMoney(Math.round(amountMinor / 12), view.currency)} a month.`}
+              ? `${formatMoney(amountMinor * 12, HOME_CURRENCY)} a year.`
+              : `${formatMoney(Math.round(amountMinor / 12), HOME_CURRENCY)} a month.`}
           </>
         )}
       </p>
@@ -251,6 +249,6 @@ function BudgetForm({
   );
 }
 
-function describeAmount(amount: BudgetAmount, currency: string): string {
-  return `${formatMoney(amount.amountMinor, currency)} a ${amount.period === 'monthly' ? 'month' : 'year'}`;
+function describeAmount(amount: BudgetAmount): string {
+  return `${formatMoney(amount.amountMinor, HOME_CURRENCY)} a ${amount.period === 'monthly' ? 'month' : 'year'}`;
 }

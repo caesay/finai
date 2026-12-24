@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import type {
+  SubscriptionStatus,
   Transaction,
   TransactionInput,
   TransactionPage,
@@ -36,8 +37,11 @@ import {
   postings,
   reviewQueue,
   rules,
+  subscriptionLinks,
+  subscriptions,
   transactions,
 } from '../schema.js';
+import { homeAmount, rateOn } from './exchange-rates.js';
 
 const DEFAULT_PAGE_SIZE = 25;
 const MAX_PAGE_SIZE = 200;
@@ -46,6 +50,15 @@ const MAX_PAGE_SIZE = 200;
 const SUGGESTED_TRANSFER_DAYS = 4;
 /** How far apart two rows can be and still be offered when pairing by hand. */
 const TRANSFER_CANDIDATE_DAYS = 30;
+/**
+ * Money exchanged on the way never cancels out exactly, so the two halves are
+ * compared in the home currency: closely to suggest a pair, loosely to allow one.
+ */
+const SUGGESTED_EXCHANGE_DAYS = 2;
+const SUGGESTED_EXCHANGE_TOLERANCE = 0.03;
+const EXCHANGE_TOLERANCE = 0.1;
+/** Allowed on top, because the smallest amounts are mostly rounding. */
+const EXCHANGE_ROUNDING_MINOR = 5;
 
 /** The other account's posting, present only when the transaction is a transfer. */
 const other = alias(postings, 'other');
@@ -71,6 +84,8 @@ export interface RuleSubject {
   description: string;
   notes: string | null;
   amountMinor: number;
+  /** In HOME_CURRENCY. null while the exchange rate is unknown. */
+  homeAmountMinor: number | null;
   kind: string;
   isTransfer: boolean;
   splitCount: number;
@@ -118,6 +133,7 @@ export class TransactionRepository {
         .select({
           inMinor: sql<number>`coalesce(sum(max(${counted}, 0)), 0)`,
           outMinor: sql<number>`coalesce(sum(min(${counted}, 0)), 0)`,
+          unconvertedCount: sql<number>`coalesce(sum(${counted} is null), 0)`,
         })
         .from(postings)
         .innerJoin(transactions, eq(transactions.id, postings.transactionId))
@@ -131,6 +147,7 @@ export class TransactionRepository {
       inMinor: Number(totalsRow?.inMinor ?? 0),
       outMinor: Number(totalsRow?.outMinor ?? 0),
       netMinor: Number(totalsRow?.inMinor ?? 0) + Number(totalsRow?.outMinor ?? 0),
+      unconvertedCount: Number(totalsRow?.unconvertedCount ?? 0),
     };
 
     return {
@@ -256,6 +273,7 @@ export class TransactionRepository {
         description: sql<string>`${postings.description}`,
         notes: postings.notes,
         amountMinor: postings.amountMinor,
+        homeAmountMinor: lineHomeAmount,
         kind: transactions.kind,
         splitCount: count(share.id),
         categoryId: sql<string | null>`min(${share.categoryId})`,
@@ -316,9 +334,18 @@ export class TransactionRepository {
       .leftJoin(other, isOtherLeg)
       .where(
         and(
-          eq(postings.amountMinor, negate(existing.amountMinor)),
           ne(postings.accountId, existing.accountId),
-          eq(accounts.currency, existing.currency),
+          or(
+            and(
+              eq(accounts.currency, existing.currency),
+              eq(postings.amountMinor, negate(existing.amountMinor)),
+            ),
+            and(
+              ne(accounts.currency, existing.currency),
+              sql`${postings.amountMinor} * ${existing.amountMinor} < 0`,
+              cancelsOut(lineHomeAmount, sql`${existing.homeAmountMinor}`, EXCHANGE_TOLERANCE),
+            ),
+          ),
           eq(transactions.kind, 'normal'),
           isNull(other.id),
           sql`${distance} <= ${TRANSFER_CANDIDATE_DAYS}`,
@@ -340,7 +367,7 @@ export class TransactionRepository {
     if (from.accountId === to.accountId) {
       throw new LedgerError('A transfer has to be between two different accounts');
     }
-    if (from.currency !== to.currency || from.amountMinor + to.amountMinor !== 0) {
+    if (!canPair(from, to)) {
       throw new LedgerError('The two halves of a transfer have to cancel each other out');
     }
     if (from.kind !== 'normal' || to.kind !== 'normal') {
@@ -356,6 +383,10 @@ export class TransactionRepository {
         .run();
       tx.update(postings).set({ transactionId: kept }).where(eq(postings.id, otherId)).run();
       tx.delete(transactions).where(eq(transactions.id, absorbed)).run();
+      // Moving your own money is not a payment to anybody.
+      tx.delete(subscriptionLinks)
+        .where(inArray(subscriptionLinks.postingId, [id, otherId]))
+        .run();
 
       touch(tx, kept);
       assertBalanced(tx, kept);
@@ -380,9 +411,7 @@ export class TransactionRepository {
         .where(eq(postings.id, transfer.id))
         .run();
       replaceCategories(tx, kept, [{ categoryId: null, amountMinor: existing.amountMinor }]);
-      replaceCategories(tx, separated, [
-        { categoryId: null, amountMinor: negate(existing.amountMinor) },
-      ]);
+      replaceCategories(tx, separated, [{ categoryId: null, amountMinor: transfer.amountMinor }]);
 
       touch(tx, kept);
       assertBalanced(tx, kept);
@@ -444,20 +473,22 @@ export class TransactionRepository {
       .select({
         ...legSelection,
         transactionId: postings.transactionId,
-        amountMinor: postings.amountMinor,
+        exchangeRate: lineRate,
+        homeAmountMinor: lineHomeAmount,
         externalId: postings.externalId,
         notes: postings.notes,
         statementBalanceMinor: postings.statementBalanceMinor,
         kind: transactions.kind,
         createdAt: transactions.createdAt,
         updatedAt: transactions.updatedAt,
-        currency: accounts.currency,
         transferId: other.id,
         transferAccountId: other.accountId,
         transferAccountName: otherAccount.name,
         transferAccountBank: otherAccount.bank,
         transferPostedAt: other.postedAt,
         transferDescription: other.description,
+        transferAmountMinor: other.amountMinor,
+        transferCurrency: otherAccount.currency,
         suggestedId: suggestedTransfer,
       })
       .from(postings)
@@ -474,7 +505,7 @@ export class TransactionRepository {
 
     const suggestedIds = rows.map((row) => row.suggestedId).filter((id) => id !== null);
 
-    const [splitRows, suggestedRows] = await Promise.all([
+    const [splitRows, suggestedRows, subscriptionRows] = await Promise.all([
       this.db
         .select({
           transactionId: postings.transactionId,
@@ -506,7 +537,33 @@ export class TransactionRepository {
             .from(postings)
             .innerJoin(accounts, eq(accounts.id, postings.accountId))
             .where(inArray(postings.id, suggestedIds)),
+
+      this.db
+        .select({
+          postingId: subscriptionLinks.postingId,
+          id: subscriptions.id,
+          name: subscriptions.name,
+          status: subscriptions.status,
+        })
+        .from(subscriptionLinks)
+        .innerJoin(subscriptions, eq(subscriptions.id, subscriptionLinks.subscriptionId))
+        .where(
+          and(
+            eq(subscriptionLinks.state, 'linked'),
+            inArray(
+              subscriptionLinks.postingId,
+              rows.map((row) => row.id),
+            ),
+          ),
+        ),
     ]);
+
+    const paymentsFor = new Map(
+      subscriptionRows.map(({ postingId, status, ...subscription }) => [
+        postingId,
+        { ...subscription, status: status as SubscriptionStatus },
+      ]),
+    );
 
     const splits = new Map<string, TransactionSplit[]>();
     const chosenBy = new Map<string, Transaction['rule']>();
@@ -525,6 +582,7 @@ export class TransactionRepository {
         splits.get(row.transactionId) ?? [],
         row.suggestedId === null ? null : (suggested.get(row.suggestedId) ?? null),
         chosenBy.get(row.transactionId) ?? null,
+        paymentsFor.get(row.id) ?? null,
       ),
     );
   }
@@ -592,12 +650,18 @@ function replaceCategories(
 /**
  * Turns account postings into uncategorized ones, keeping their amounts. Used on
  * one half of a transfer when it goes away, so the other half stays balanced and
- * shows up as something to categorize.
+ * shows up as something to categorize. The amount comes from that other half,
+ * because the money may have been exchanged on the way.
  */
 export function releaseLegs(tx: Tx, where: SQL | undefined): void {
   tx.update(postings)
     .set({
       accountId: null,
+      amountMinor: sql`coalesce((
+        select -kept.amount_minor from postings kept
+        where kept.transaction_id = "postings"."transaction_id"
+          and kept.account_id is not null and kept.id <> "postings"."id"
+      ), ${postings.amountMinor})`,
       postedAt: null,
       description: null,
       notes: null,
@@ -625,8 +689,39 @@ function transactionOf(tx: Tx, postingId: string): string {
   return row.transactionId;
 }
 
-/** Runs inside the write, so throwing here undoes it. */
+/**
+ * Whether two rows can be one transfer. In one currency they have to cancel out
+ * exactly. Between two, only as well as an exchange does, when the rates to
+ * judge that by are known.
+ */
+function canPair(from: Transaction, to: Transaction): boolean {
+  if (from.currency === to.currency) return from.amountMinor + to.amountMinor === 0;
+  if (from.amountMinor * to.amountMinor >= 0) return false;
+  if (from.homeAmountMinor === null || to.homeAmountMinor === null) return true;
+  return (
+    Math.abs(from.homeAmountMinor + to.homeAmountMinor) <=
+    Math.abs(from.homeAmountMinor) * EXCHANGE_TOLERANCE + EXCHANGE_ROUNDING_MINOR
+  );
+}
+
+/**
+ * Runs inside the write, so throwing here undoes it. The one thing that does not
+ * sum to zero is a transfer between two currencies, where each amount is in its
+ * own; those only have to go in opposite directions.
+ */
 function assertBalanced(tx: Tx, transactionId: string): void {
+  const legs = tx
+    .select({ currency: accounts.currency, amountMinor: postings.amountMinor })
+    .from(postings)
+    .innerJoin(accounts, eq(accounts.id, postings.accountId))
+    .where(eq(postings.transactionId, transactionId))
+    .all();
+  const [from, to] = legs;
+  if (from && to && from.currency !== to.currency) {
+    if (from.amountMinor * to.amountMinor < 0) return;
+    throw new LedgerError('The two halves of a transfer have to go in opposite directions');
+  }
+
   const row = tx
     .select({ total: sql<number>`coalesce(sum(${postings.amountMinor}), 0)` })
     .from(postings)
@@ -677,26 +772,21 @@ const legSelection = {
   // Always set on an account's posting; the table has a CHECK for it.
   postedAt: sql<string>`${postings.postedAt}`,
   description: sql<string>`${postings.description}`,
+  amountMinor: postings.amountMinor,
+  currency: accounts.currency,
 };
 
-/**
- * The nearest unpaired row that would cancel this one out: another account, the
- * same currency, the opposite amount, a few days apart, not already dismissed.
- */
-const suggestedTransfer = sql<string | null>`(
-  case when ${transactions.kind} = 'normal' and ${other.id} is null and ${postings.amountMinor} <> 0
-  then (
-    select candidate.id
-    from postings candidate
-    inner join transactions candidate_transaction
-      on candidate_transaction.id = candidate.transaction_id
-    inner join accounts candidate_account on candidate_account.id = candidate.account_id
-    where candidate.amount_minor = -${postings.amountMinor}
-      and candidate.account_id <> ${postings.accountId}
-      and candidate_account.currency = ${accounts.currency}
-      and candidate_transaction.kind = 'normal'
-      and abs(julianday(candidate.posted_at) - julianday(${postings.postedAt}))
-        <= ${SUGGESTED_TRANSFER_DAYS}
+const lineRate = rateOn(accounts.currency, postings.postedAt);
+const lineHomeAmount = homeAmount(postings.amountMinor, accounts.currency, postings.postedAt);
+
+/** Whether two home amounts are opposites, give or take a share of the second. */
+function cancelsOut(first: SQL, second: SQL, tolerance: number): SQL {
+  return sql`abs(${first} + ${second})
+    <= abs(${second}) * ${tolerance} + ${EXCHANGE_ROUNDING_MINOR}`;
+}
+
+/** A row that could still be paired with this one, and has not been turned down. */
+const isFree = sql`candidate_transaction.kind = 'normal'
       and not exists (
         select 1 from postings paired
         where paired.transaction_id = candidate.transaction_id
@@ -707,10 +797,52 @@ const suggestedTransfer = sql<string | null>`(
         select 1 from dismissed_transfers dismissed
         where dismissed.posting_a = min(candidate.id, ${postings.id})
           and dismissed.posting_b = max(candidate.id, ${postings.id})
-      )
+      )`;
+
+const candidateHomeAmount = homeAmount(
+  sql`candidate.amount_minor`,
+  sql`candidate_account.currency`,
+  sql`candidate.posted_at`,
+);
+
+/**
+ * The nearest unpaired row that would cancel this one out: another account, the
+ * same currency, the opposite amount, a few days apart, not already dismissed.
+ * Failing that, the closest one that looks like the other side of an exchange.
+ */
+const suggestedTransfer = sql<string | null>`(
+  case when ${transactions.kind} = 'normal' and ${other.id} is null and ${postings.amountMinor} <> 0
+  then coalesce((
+    select candidate.id
+    from postings candidate
+    inner join transactions candidate_transaction
+      on candidate_transaction.id = candidate.transaction_id
+    inner join accounts candidate_account on candidate_account.id = candidate.account_id
+    where candidate.amount_minor = -${postings.amountMinor}
+      and candidate.account_id <> ${postings.accountId}
+      and candidate_account.currency = ${accounts.currency}
+      and abs(julianday(candidate.posted_at) - julianday(${postings.postedAt}))
+        <= ${SUGGESTED_TRANSFER_DAYS}
+      and ${isFree}
     order by abs(julianday(candidate.posted_at) - julianday(${postings.postedAt})), candidate.id
     limit 1
-  ) end
+  ), (
+    select candidate.id
+    from accounts candidate_account
+    -- A cross join fixes the order: few accounts, then a few days of each.
+    cross join postings candidate
+    inner join transactions candidate_transaction
+      on candidate_transaction.id = candidate.transaction_id
+    where candidate.account_id = candidate_account.id
+      and candidate.posted_at >= date(${postings.postedAt}, ${`-${String(SUGGESTED_EXCHANGE_DAYS)} days`})
+      and candidate.posted_at < date(${postings.postedAt}, ${`+${String(SUGGESTED_EXCHANGE_DAYS + 1)} days`})
+      and candidate_account.currency <> ${accounts.currency}
+      and candidate.amount_minor * ${postings.amountMinor} < 0
+      and ${cancelsOut(candidateHomeAmount, lineHomeAmount, SUGGESTED_EXCHANGE_TOLERANCE)}
+      and ${isFree}
+    order by abs(${candidateHomeAmount} + ${lineHomeAmount}), candidate.id
+    limit 1
+  )) end
 )`;
 
 interface LegRow {
@@ -720,24 +852,28 @@ interface LegRow {
   accountBank: string;
   postedAt: string;
   description: string;
+  amountMinor: number;
+  currency: string;
 }
 
 interface Row extends LegRow {
   transactionId: string;
-  amountMinor: number;
+  exchangeRate: number | null;
+  homeAmountMinor: number | null;
   externalId: string | null;
   notes: string | null;
   statementBalanceMinor: number | null;
   kind: string;
   createdAt: string;
   updatedAt: string;
-  currency: string;
   transferId: string | null;
   transferAccountId: string | null;
   transferAccountName: string | null;
   transferAccountBank: string | null;
   transferPostedAt: string | null;
   transferDescription: string | null;
+  transferAmountMinor: number | null;
+  transferCurrency: string | null;
   suggestedId: string | null;
 }
 
@@ -749,6 +885,8 @@ function toLeg(row: LegRow): TransferLeg {
     accountBank: row.accountBank,
     postedAt: row.postedAt,
     description: row.description,
+    amountMinor: row.amountMinor,
+    currency: row.currency,
   };
 }
 
@@ -757,13 +895,14 @@ function toTransaction(
   splits: TransactionSplit[],
   suggestedTransferLeg: TransferLeg | null,
   rule: Transaction['rule'],
+  subscription: Transaction['subscription'],
 ): Transaction {
   const only = splits.length === 1 ? splits[0] : undefined;
 
   return {
     ...toLeg(row),
-    amountMinor: row.amountMinor,
-    currency: row.currency,
+    exchangeRate: row.exchangeRate,
+    homeAmountMinor: row.homeAmountMinor,
     categoryId: only?.categoryId ?? null,
     categoryName: only?.categoryName ?? null,
     categoryColor: only?.categoryColor ?? null,
@@ -778,9 +917,12 @@ function toTransaction(
             accountBank: row.transferAccountBank ?? '',
             postedAt: row.transferPostedAt ?? '',
             description: row.transferDescription ?? '',
+            amountMinor: row.transferAmountMinor ?? 0,
+            currency: row.transferCurrency ?? '',
           },
     suggestedTransfer: suggestedTransferLeg,
     rule,
+    subscription,
     externalId: row.externalId,
     notes: row.notes,
     statementBalanceMinor: row.statementBalanceMinor,
@@ -797,19 +939,23 @@ function categoryMatch(query: TransactionQuery): SQL | null {
   return null;
 }
 
-/** What a row contributes to the totals. See TransactionTotals. */
+/**
+ * What a row contributes to the totals, in the home currency. null without an
+ * exchange rate. See TransactionTotals.
+ */
 function countedAmount(query: TransactionQuery): SQL {
   const match = categoryMatch(query);
   if (match) {
-    return sql`(
+    const share = sql`(
       select -coalesce(sum(share.amount_minor), 0) from postings share
       where share.transaction_id = ${postings.transactionId}
         and share.account_id is null and ${match}
     )`;
+    return homeAmount(share, accounts.currency, postings.postedAt);
   }
 
-  if (query.accountId) return sql`${postings.amountMinor}`;
-  return sql`(case when ${other.id} is null then ${postings.amountMinor} else 0 end)`;
+  if (query.accountId) return lineHomeAmount;
+  return sql`(case when ${other.id} is null then ${lineHomeAmount} else 0 end)`;
 }
 
 function buildWhere(query: TransactionQuery): SQL | undefined {
@@ -818,6 +964,13 @@ function buildWhere(query: TransactionQuery): SQL | undefined {
   if (query.accountId) clauses.push(eq(postings.accountId, query.accountId));
   if (query.from) clauses.push(gte(postings.postedAt, query.from));
   if (query.to) clauses.push(lte(postings.postedAt, query.to));
+  if (query.subscriptionId) {
+    clauses.push(sql`exists (
+      select 1 from subscription_links link
+      where link.posting_id = ${postings.id} and link.state = 'linked'
+        and link.subscription_id = ${query.subscriptionId}
+    )`);
+  }
   if (query.possibleTransfers) clauses.push(sql`${suggestedTransfer} is not null`);
 
   const match = categoryMatch(query);
@@ -854,7 +1007,10 @@ function buildOrder(query: TransactionQuery): SQL[] {
 
   switch (query.sort) {
     case 'amountMinor':
-      return [direction(postings.amountMinor), desc(transactions.createdAt)];
+      return [
+        direction(sql`coalesce(${lineHomeAmount}, ${postings.amountMinor})`),
+        desc(transactions.createdAt),
+      ];
     case 'description':
       return [direction(postings.description), desc(postings.postedAt)];
     default:

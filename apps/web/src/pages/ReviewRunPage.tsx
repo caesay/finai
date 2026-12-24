@@ -20,13 +20,15 @@ export function ReviewRunPage() {
       query.state.data?.status === 'running' ? RUNNING_INTERVAL_MS : false,
   });
 
+  const isSearch = run.data?.kind === 'subscriptions';
+
   return (
     <>
       <PageHeader
-        title="Import review"
+        title={isSearch ? 'Subscription search' : 'Import review'}
         {...(run.data
           ? {
-              description: `${String(run.data.transactionCount)} transactions from ${dateRange(run.data)}, reviewed ${formatDateTime(run.data.startedAt)}.`,
+              description: `${String(run.data.transactionCount)} transactions from ${dateRange(run.data)}, ${isSearch ? 'searched' : 'reviewed'} ${formatDateTime(run.data.startedAt)}.`,
             }
           : {})}
         actions={

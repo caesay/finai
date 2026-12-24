@@ -6,13 +6,15 @@ import { getReviewStatus } from '../api/review.js';
 const RUNNING_INTERVAL_MS = 3_000;
 const IDLE_INTERVAL_MS = 30_000;
 
-/** How far the assistant is with newly imported transactions. */
+/** How far the assistant is with newly imported transactions, or with a search for subscriptions. */
 export function useReviewStatus() {
   return useQuery({
     queryKey: ['review'],
     queryFn: getReviewStatus,
     refetchInterval: (query) =>
-      query.state.data?.running ? RUNNING_INTERVAL_MS : IDLE_INTERVAL_MS,
+      query.state.data?.running || query.state.data?.scanning
+        ? RUNNING_INTERVAL_MS
+        : IDLE_INTERVAL_MS,
   });
 }
 
@@ -20,7 +22,15 @@ export function useReviewStatus() {
 export function useReviewRefresh(): void {
   const queryClient = useQueryClient();
   const { data } = useReviewStatus();
-  const progress = data ? [data.running, data.pending, data.openDecisions].join() : null;
+  const progress = data
+    ? [
+        data.running,
+        data.scanning,
+        data.pending,
+        data.openDecisions,
+        data.suggestedSubscriptions,
+      ].join()
+    : null;
 
   useEffect(() => {
     if (progress === null) return;
@@ -30,6 +40,7 @@ export function useReviewRefresh(): void {
       'transactions',
       'categories',
       'budgets',
+      'subscriptions',
       'audit',
       'review-runs',
     ]) {

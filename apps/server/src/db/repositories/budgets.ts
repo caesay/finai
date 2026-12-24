@@ -1,4 +1,9 @@
-import type { BudgetAssignmentInput, BudgetMonth, BudgetPeriod } from '@finai/shared';
+import {
+  type BudgetAssignmentInput,
+  type BudgetMonth,
+  type BudgetPeriod,
+  HOME_CURRENCY,
+} from '@finai/shared';
 import { and, eq, gte, isNotNull, isNull, lt, lte, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 
@@ -7,12 +12,10 @@ import { buildBudgetMonth, type CategoryActivity } from '../../budgets/view.js';
 import type { Db } from '../client.js';
 import { accounts, budgetAssignments, postings } from '../schema.js';
 import { CategoryRepository } from './categories.js';
+import { homeAmount } from './exchange-rates.js';
 
 /** The account's side of a transaction, which is where the date and currency are. */
 const statement = alias(postings, 'statement');
-
-/** Shown when there are no accounts to take a currency from. */
-const DEFAULT_CURRENCY = 'GBP';
 
 export class BudgetRepository {
   private readonly categories: CategoryRepository;
@@ -21,21 +24,15 @@ export class BudgetRepository {
     this.categories = new CategoryRepository(db);
   }
 
-  /** Without a currency, the one most accounts are held in. */
-  async month(month: string, currency?: string): Promise<BudgetMonth> {
-    const currencies = await this.currencies();
-    const chosen = currency ?? currencies[0] ?? DEFAULT_CURRENCY;
-
+  async month(month: string): Promise<BudgetMonth> {
     const [categories, assignments, activity] = await Promise.all([
       this.categories.list(),
-      this.assignments(chosen),
-      this.activity(yearOf(month), chosen),
+      this.assignments(),
+      this.activity(yearOf(month)),
     ]);
 
     return buildBudgetMonth({
       month,
-      currency: chosen,
-      currencies,
       categories,
       assignments,
       activity,
@@ -55,12 +52,12 @@ export class BudgetRepository {
     input: BudgetAssignmentInput,
     currentYear = new Date().getFullYear(),
   ): Promise<void> {
-    const { currency, amount } = input;
+    const { amount } = input;
     const year = yearOf(input.month) + (input.scope === 'next-year' ? 1 : 0);
     const effectiveMonth = input.scope === 'month' ? input.month : monthOf(year, 1);
     const followingJanuary = monthOf(year + 1, 1);
 
-    const existing = (await this.assignments(currency)).get(categoryId) ?? [];
+    const existing = (await this.assignments()).get(categoryId) ?? [];
     const isLastWord = !existing.some((row) => row.effectiveMonth === followingJanuary);
     const pinned =
       year < currentYear && existing.length > 0 && isLastWord
@@ -68,14 +65,14 @@ export class BudgetRepository {
         : undefined;
 
     const updatedAt = new Date().toISOString();
-    const key = { categoryId, currency, updatedAt };
+    const key = { categoryId, currency: HOME_CURRENCY, updatedAt };
 
     this.db.transaction((tx) => {
       tx.delete(budgetAssignments)
         .where(
           and(
             eq(budgetAssignments.categoryId, categoryId),
-            eq(budgetAssignments.currency, currency),
+            eq(budgetAssignments.currency, HOME_CURRENCY),
             gte(budgetAssignments.effectiveMonth, effectiveMonth),
             lt(budgetAssignments.effectiveMonth, followingJanuary),
           ),
@@ -108,7 +105,7 @@ export class BudgetRepository {
     });
   }
 
-  /** True when a category has, or is due to have, a budget in any currency. */
+  /** True when a category has, or is due to have, a budget. */
   async hasBudget(categoryId: string): Promise<boolean> {
     const rows = await this.db
       .select({ categoryId: budgetAssignments.categoryId })
@@ -120,20 +117,11 @@ export class BudgetRepository {
     return rows.length > 0;
   }
 
-  private async currencies(): Promise<string[]> {
-    const rows = await this.db
-      .select({ currency: accounts.currency })
-      .from(accounts)
-      .groupBy(accounts.currency)
-      .orderBy(sql`count(*) desc`, accounts.currency);
-    return rows.map((row) => row.currency);
-  }
-
-  private async assignments(currency: string): Promise<Map<string, Assignment[]>> {
+  private async assignments(): Promise<Map<string, Assignment[]>> {
     const rows = await this.db
       .select()
       .from(budgetAssignments)
-      .where(eq(budgetAssignments.currency, currency));
+      .where(eq(budgetAssignments.currency, HOME_CURRENCY));
 
     const byCategory = new Map<string, Assignment[]>();
     for (const row of rows) {
@@ -148,16 +136,21 @@ export class BudgetRepository {
     return byCategory;
   }
 
-  /** Category postings by month. Money out of an account is positive on these. */
-  private async activity(year: number, currency: string): Promise<CategoryActivity[]> {
+  /**
+   * Category postings by month, in the home currency. Money out of an account is
+   * positive on these. One whose exchange rate is unknown is only counted.
+   */
+  private async activity(year: number): Promise<CategoryActivity[]> {
     const month = sql<string>`substr(${statement.postedAt}, 1, 7)`;
+    const amount = homeAmount(postings.amountMinor, accounts.currency, statement.postedAt);
 
     return this.db
       .select({
         month,
         categoryId: postings.categoryId,
-        outMinor: sql<number>`sum(max(${postings.amountMinor}, 0))`,
-        inMinor: sql<number>`sum(max(-${postings.amountMinor}, 0))`,
+        outMinor: sql<number>`coalesce(sum(max(${amount}, 0)), 0)`,
+        inMinor: sql<number>`coalesce(sum(max(-${amount}, 0)), 0)`,
+        unconvertedCount: sql<number>`sum(${amount} is null)`,
       })
       .from(postings)
       .innerJoin(
@@ -168,7 +161,6 @@ export class BudgetRepository {
       .where(
         and(
           isNull(postings.accountId),
-          eq(accounts.currency, currency),
           gte(month, monthOf(year, 1)),
           lte(month, monthOf(year, 12)),
         ),

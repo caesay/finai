@@ -1,4 +1,5 @@
 import type { BudgetLine, BudgetMonth, BudgetPeriod, UnbudgetedLine } from '@finai/shared';
+import { HOME_CURRENCY } from '@finai/shared';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -30,20 +31,15 @@ export function BudgetsPage() {
 
   const requested = searchParams.get('month');
   const month = isMonth(requested) ? requested : currentMonth();
-  const currency = searchParams.get('currency') ?? undefined;
 
   const budgets = useQuery({
-    queryKey: ['budgets', month, currency],
-    queryFn: () => getBudgets(month, currency),
+    queryKey: ['budgets', month],
+    queryFn: () => getBudgets(month),
     // Stepping through months would otherwise blank the page each time.
     placeholderData: keepPreviousData,
   });
 
-  function updateParam(key: string, value: string) {
-    const next = new URLSearchParams(searchParams);
-    next.set(key, value);
-    setSearchParams(next, { replace: true });
-  }
+  const setMonth = (next: string) => setSearchParams({ month: next }, { replace: true });
 
   const view = budgets.data;
 
@@ -65,21 +61,7 @@ export function BudgetsPage() {
       />
 
       <div className="filters">
-        <MonthPicker month={month} onChange={(next) => updateParam('month', next)} />
-
-        {view && view.currencies.length > 1 && (
-          <select
-            aria-label="Currency"
-            value={view.currency}
-            onChange={(event) => updateParam('currency', event.target.value)}
-          >
-            {view.currencies.map((option) => (
-              <option key={option} value={option}>
-                {option}
-              </option>
-            ))}
-          </select>
-        )}
+        <MonthPicker month={month} onChange={setMonth} />
 
         {budgets.isFetching && !budgets.isPending && <Spinner label="Refreshing budgets" />}
       </div>
@@ -89,6 +71,13 @@ export function BudgetsPage() {
 
       {view && (
         <>
+          {view.unconvertedCount > 0 && (
+            <p className="dim cell-note">
+              {view.unconvertedCount} foreign{' '}
+              {view.unconvertedCount === 1 ? 'transaction is' : 'transactions are'} left out this
+              year, because there is no exchange rate for the day yet.
+            </p>
+          )}
           <Summary view={view} />
           <BudgetTable view={view} />
         </>
@@ -100,6 +89,8 @@ export function BudgetsPage() {
     </>
   );
 }
+
+const money = (amountMinor: number) => formatMoney(amountMinor, HOME_CURRENCY);
 
 function MonthPicker({ month, onChange }: { month: string; onChange: (month: string) => void }) {
   const year = yearOf(month);
@@ -162,7 +153,6 @@ function MonthPicker({ month, onChange }: { month: string; onChange: (month: str
 }
 
 function Summary({ view }: { view: BudgetMonth }) {
-  const money = (amountMinor: number) => formatMoney(amountMinor, view.currency);
   const unplannedMinor = view.incomeToDateMinor - view.plannedToDateMinor;
   const isOvercommitted = unplannedMinor < 0;
   const year = yearOf(view.month);
@@ -201,7 +191,6 @@ function Summary({ view }: { view: BudgetMonth }) {
 
 function BudgetTable({ view }: { view: BudgetMonth }) {
   const [isOtherOpen, setOtherOpen] = useState(false);
-  const money = (amountMinor: number) => formatMoney(amountMinor, view.currency);
 
   const groups: { period: BudgetPeriod; title: string }[] = [
     { period: 'monthly', title: 'Monthly' },
@@ -298,7 +287,6 @@ function BudgetTable({ view }: { view: BudgetMonth }) {
 }
 
 function BudgetRow({ line, view }: { line: BudgetLine; view: BudgetMonth }) {
-  const money = (amountMinor: number) => formatMoney(amountMinor, view.currency);
   const isOver = line.availableMinor < 0;
 
   // A monthly budget is about this month's money; an annual one about how much

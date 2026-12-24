@@ -1,8 +1,16 @@
-import type { Category, Transaction, TransactionQuery, TransactionSortField } from '@finai/shared';
+import type {
+  Category,
+  Transaction,
+  TransactionQuery,
+  TransactionSortField,
+  TransactionSubscription,
+  TransferLeg,
+} from '@finai/shared';
+import { HOME_CURRENCY, toHome } from '@finai/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createColumnHelper, tableFeatures, useTable } from '@tanstack/react-table';
 import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 
 import {
   dismissTransfer,
@@ -13,6 +21,7 @@ import {
   updateTransaction,
 } from '../api/finance.js';
 import { useChatController } from '../chat/ChatContext.js';
+import { HomeMoney } from '../components/HomeMoney.js';
 import { ImportDialog } from '../components/ImportDialog.js';
 import { PageHeader } from '../components/Shell.js';
 import { LoadingLine, Spinner } from '../components/Spinner.js';
@@ -114,6 +123,9 @@ export function TransactionsPage() {
               {context.row.original.notes && (
                 <span className="dim cell-note">{context.row.original.notes}</span>
               )}
+              {context.row.original.subscription && (
+                <SubscriptionChip subscription={context.row.original.subscription} />
+              )}
             </div>
           ),
         }),
@@ -121,9 +133,19 @@ export function TransactionsPage() {
           header: 'Balance',
           cell: (context) => {
             const balance = context.getValue();
+            const { currency, exchangeRate } = context.row.original;
             return (
               <span className="mono dim">
-                {balance === null ? '—' : formatMoney(balance, context.row.original.currency)}
+                {balance === null ? (
+                  '—'
+                ) : (
+                  <HomeMoney
+                    amountMinor={balance}
+                    currency={currency}
+                    homeAmountMinor={toHome(balance, exchangeRate)}
+                    exchangeRate={exchangeRate}
+                  />
+                )}
               </span>
             );
           },
@@ -168,7 +190,12 @@ export function TransactionsPage() {
             <span
               className={`mono amount ${context.getValue() < 0 ? 'amount--negative' : 'amount--positive'}`}
             >
-              {formatMoney(context.getValue(), context.row.original.currency)}
+              <HomeMoney
+                amountMinor={context.getValue()}
+                currency={context.row.original.currency}
+                homeAmountMinor={context.row.original.homeAmountMinor}
+                exchangeRate={context.row.original.exchangeRate}
+              />
             </span>
           ),
         }),
@@ -406,12 +433,17 @@ export function TransactionsPage() {
       <div className="table-footer">
         <div className="table-footer__totals mono">
           <span className="amount--positive">
-            in {formatMoney(transactions.data?.totals.inMinor ?? 0, 'GBP')}
+            in {formatMoney(transactions.data?.totals.inMinor ?? 0, HOME_CURRENCY)}
           </span>
           <span className="amount--negative">
-            out {formatMoney(transactions.data?.totals.outMinor ?? 0, 'GBP')}
+            out {formatMoney(transactions.data?.totals.outMinor ?? 0, HOME_CURRENCY)}
           </span>
-          <span>net {formatMoney(transactions.data?.totals.netMinor ?? 0, 'GBP')}</span>
+          <span>net {formatMoney(transactions.data?.totals.netMinor ?? 0, HOME_CURRENCY)}</span>
+          {(transactions.data?.totals.unconvertedCount ?? 0) > 0 && (
+            <span className="dim">
+              {transactions.data?.totals.unconvertedCount} not counted, no rate yet
+            </span>
+          )}
         </div>
 
         <div className="pager">
@@ -454,6 +486,26 @@ export function TransactionsPage() {
         </div>
       </div>
     </>
+  );
+}
+
+/** The other half's own amount, when the money changed currency on the way. */
+function exchanged(transaction: Transaction, leg: TransferLeg): string {
+  return leg.currency === transaction.currency
+    ? ''
+    : ` as ${formatMoney(Math.abs(leg.amountMinor), leg.currency)}`;
+}
+
+function SubscriptionChip({ subscription }: { subscription: TransactionSubscription }) {
+  const { id, name, status } = subscription;
+  return (
+    <Link
+      className={`chip subscription-chip${status === 'suggested' ? ' chip--off' : ''}`}
+      to={`/subscriptions/${id}`}
+      title={status === 'suggested' ? 'Possibly a payment for this subscription' : undefined}
+    >
+      {name}
+    </Link>
   );
 }
 
@@ -505,6 +557,7 @@ function CategoryCell({
         <span className="category-chip dim">
           {transaction.amountMinor < 0 ? 'to' : 'from'} {transfer.accountBank} ·{' '}
           {transfer.accountName}
+          {exchanged(transaction, transfer)}
         </span>
         <button
           type="button"
@@ -642,7 +695,8 @@ function CategoryCell({
       <div className="category-cell suggestion">
         <span className="cell-note">
           transfer {transaction.amountMinor < 0 ? 'to' : 'from'} {suggestedTransfer.accountBank} ·{' '}
-          {suggestedTransfer.accountName}, {formatDate(suggestedTransfer.postedAt)}?
+          {suggestedTransfer.accountName}
+          {exchanged(transaction, suggestedTransfer)}, {formatDate(suggestedTransfer.postedAt)}?
         </span>
         {isAnswering ? (
           <Spinner label="Saving your answer" />

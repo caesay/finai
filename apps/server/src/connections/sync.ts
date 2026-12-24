@@ -227,6 +227,13 @@ async function anchorOpeningBalance(
 
   const account = await context.repositories.accounts.get(accountId);
   if (!account) return null;
+  if (balance.currency !== null && balance.currency.toUpperCase() !== account.currency) {
+    context.log.warn(
+      { accountId, account: account.currency, remote: balance.currency },
+      'the remote balance is in another currency, so the account was not anchored to it',
+    );
+    return null;
+  }
 
   const movement = account.balanceMinor - account.openingBalanceMinor;
   const opening = balance.amountMinor - movement;

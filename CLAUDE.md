@@ -25,6 +25,10 @@ per-user scoping without being asked.
 the database is a whole number of cents. Negative means money left the account.
 Format only at the edge, with `formatMoney` in `apps/web/src/lib/money.ts`.
 
+**Everything is totalled in pounds.** `HOME_CURRENCY` in `@finai/shared` is GBP.
+An account has one currency and its transactions are in it; `homeAmountMinor` is
+the same amount in pounds. See Currencies.
+
 **Account balances are derived**, never stored: `openingBalanceMinor` plus the
 sum of the account's postings. Editing or deleting a transaction therefore
 cannot desynchronise a balance.
@@ -44,6 +48,8 @@ One without is what the money was for: a category, or uncategorized when
 - two account postings and nothing else, which is a transfer
 
 `TransactionRepository` is the only writer and checks the sum inside every write.
+The exception is a transfer between two currencies: each posting is in its own
+account's currency, so those only have to go in opposite directions.
 Everything above it sees the `Transaction` contract instead: one row per account
 posting, identified by the posting's id, with `splits` or `transfer` saying what
 balances it. Category postings have the opposite sign to the account's, and that
@@ -53,14 +59,32 @@ Banks report a transfer as two rows. A likely pair is **suggested, never paired 
 the ledger itself**: until the user or the assistant's review pairs it, both halves
 count as ordinary income and spending. Pairing moves one account posting into the other's transaction, so
 each keeps its own id, date, dedupe key and statement balance, and unpairing is
-lossless apart from the categories. Both halves must be in the same currency.
+lossless apart from the categories. In one currency the halves have to cancel
+exactly. In two they have to be worth about the same in pounds: within 3% to be
+suggested and 10% to be paired.
 
 `postings.account_id` has no `ON DELETE` action on purpose. Deleting an account
 goes through the repository, which keeps the other half of its transfers.
 
+## Currencies
+
+`exchange_rates` holds what each currency was worth in pounds on a day. Conversions
+are worked out in SQL as they are read (`db/repositories/exchange-rates.ts`) and
+never stored, so editing a date or an amount cannot leave a stale one behind. A
+transaction uses the rate of its own day; balances and subscription prices use the
+newest there is.
+
+`rates/service.ts` fetches from Fixer whatever days are missing: at startup, and
+before every review, which is after every sync and import. The free plan allows
+100 requests a month, so a day is only asked for if a foreign amount falls on it,
+and all of its currencies are kept. Without a rate `homeAmountMinor` is null, the
+row is left out of totals and `unconvertedCount` says so. It is never guessed.
+
+Limits on rules and subscriptions are in pounds and compare converted amounts.
+
 ## Budgets
 
-A budget belongs to a category, in one currency, and restarts from nothing every
+A budget belongs to a category, in pounds, and restarts from nothing every
 1 January. The sums are in `budgets/schedule.ts` and `budgets/view.ts`, which
 are pure; nothing about a balance is stored. The page and the chat both change one
 through `budgets/assign.ts`.
@@ -178,6 +202,27 @@ and grows surer of them every month.
 `review_runs` keeps the whole conversation of every batch, saved after each step,
 and the Audit page shows it.
 
+## Subscriptions
+
+A subscription finds its own payments, by a pattern, limits on the amount, an
+account and the length of its cycle (`subscriptions/match.ts`). A merchant is not
+enough: Apple sells AppleCare monthly, a developer account yearly, and laptops. A
+charge that fits but comes less than half a cycle after another is left out.
+
+- Unlike rules, matching covers all of history, and `matchPayments` does it afresh
+  after every change and import. What was linked or unlinked by hand is kept in
+  `subscription_links` with another `source` and is never touched by it. A payment
+  belongs to one subscription; live ones choose first, then archived, then suggested.
+- The next payment, overdue and what was paid are derived from the links.
+- The assistant only ever **suggests** them. `subscriptions/candidates.ts` finds
+  charges with a rhythm and a review is shown those that touch its batch. "Find in
+  history" is one long review of everything, recorded in `review_runs` with kind
+  `subscriptions`. Dismissed suggestions are kept so they are not made again.
+- An archived one still collects payments, because being charged after cancelling
+  is worth knowing.
+
+Everything that changes one goes through `subscriptions/service.ts`.
+
 ## Database
 
 SQLite through Drizzle, opened in `apps/server/src/db/client.ts`. Migrations are
@@ -211,7 +256,8 @@ request lists, and `assistant/tools.ts` is the only list, so there is no shell o
 filesystem to switch off. It decides what transactions were for: categories, rules
 and transfers. There is deliberately no tool that creates or deletes a transaction,
 account or connection: those record what a bank did, and the assistant gets opinions
-about them rather than authorship. Budgets are the user's plans, so only the chat
+about them rather than authorship. A review may suggest subscriptions, but one that is
+live is the user's and only the chat can change it. Budgets are the user's plans, so only the chat
 can set them, never a review.
 
 The same tools serve two scopes. A review gets the few it needs and has to give a

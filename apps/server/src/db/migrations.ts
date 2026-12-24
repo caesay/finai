@@ -299,4 +299,51 @@ export const MIGRATIONS: Migration[] = [
       `ALTER TABLE rules ADD COLUMN max_amount_minor INTEGER`,
     ],
   },
+  {
+    name: '0010_rates_and_subscriptions',
+    statements: [
+      // What one unit of a currency was worth in the home currency on a day. A
+      // day is fetched whole, so having any row for it means it is complete.
+      `CREATE TABLE exchange_rates (
+        currency TEXT NOT NULL,
+        date TEXT NOT NULL,
+        rate REAL NOT NULL,
+        PRIMARY KEY (currency, date)
+      ) WITHOUT ROWID`,
+      `CREATE INDEX exchange_rates_date_idx ON exchange_rates(date)`,
+      `CREATE TABLE subscriptions (
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        status TEXT NOT NULL,
+        amount_minor INTEGER NOT NULL,
+        currency TEXT NOT NULL,
+        cycle_unit TEXT NOT NULL,
+        cycle_count INTEGER NOT NULL,
+        next_payment_at TEXT,
+        pattern TEXT,
+        account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+        min_amount_minor INTEGER,
+        max_amount_minor INTEGER,
+        notes TEXT,
+        reason TEXT,
+        confidence INTEGER,
+        archived_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
+      // 'linked' is a payment. 'excluded' is one the user took off, which the
+      // matcher must not put back.
+      `CREATE TABLE subscription_links (
+        subscription_id TEXT NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+        posting_id TEXT NOT NULL REFERENCES postings(id) ON DELETE CASCADE,
+        state TEXT NOT NULL,
+        source TEXT NOT NULL,
+        PRIMARY KEY (subscription_id, posting_id)
+      )`,
+      // A payment is for one subscription.
+      `CREATE UNIQUE INDEX subscription_links_payment_idx
+        ON subscription_links(posting_id) WHERE state = 'linked'`,
+      `ALTER TABLE review_runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'import'`,
+    ],
+  },
 ];

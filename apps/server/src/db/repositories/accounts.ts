@@ -1,12 +1,19 @@
 import { randomUUID } from 'node:crypto';
 
-import type { Account, AccountConnection, AccountInput, AccountType } from '@finai/shared';
+import {
+  type Account,
+  type AccountConnection,
+  type AccountInput,
+  type AccountType,
+  toHome,
+} from '@finai/shared';
 import { and, asc, eq, getTableColumns, inArray, isNotNull, ne, sql } from 'drizzle-orm';
 
 import type { Db } from '../client.js';
 import { accounts, postings, transactions } from '../schema.js';
 import { ConnectionRepository } from './connections.js';
-import { releaseLegs } from './transactions.js';
+import { latestRate } from './exchange-rates.js';
+import { LedgerError, releaseLegs } from './transactions.js';
 
 /**
  * Account balances are derived: opening balance plus every posting. Storing
@@ -27,6 +34,7 @@ export class AccountRepository {
         .select({
           ...getTableColumns(accounts),
           movementMinor: sql<number>`coalesce(sum(${postings.amountMinor}), 0)`,
+          rate: latestRate(accounts.currency),
           transactionCount: sql<number>`count(${postings.id})`,
         })
         .from(accounts)
@@ -37,6 +45,7 @@ export class AccountRepository {
     ]);
 
     return rows.map((row) => ({
+      homeBalanceMinor: toHome(row.openingBalanceMinor + Number(row.movementMinor), row.rate),
       id: row.id,
       bank: row.bank,
       name: row.name,
@@ -79,6 +88,14 @@ export class AccountRepository {
   async update(id: string, input: Partial<AccountInput>): Promise<Account | null> {
     const existing = await this.get(id);
     if (!existing) return null;
+    if (input.currency !== undefined && input.currency !== existing.currency) {
+      // Its amounts balance against other accounts in the currency they were in.
+      if (this.transfersOf(id).all().length > 0) {
+        throw new LedgerError(
+          'This account has transfers, so its currency cannot change. Unpair them first.',
+        );
+      }
+    }
 
     await this.db
       .update(accounts)
@@ -108,16 +125,7 @@ export class AccountRepository {
         .select({ id: postings.transactionId })
         .from(postings)
         .where(eq(postings.accountId, id));
-      const transfers = tx
-        .select({ id: postings.transactionId })
-        .from(postings)
-        .where(
-          and(
-            isNotNull(postings.accountId),
-            ne(postings.accountId, id),
-            inArray(postings.transactionId, inThisAccount),
-          ),
-        );
+      const transfers = this.transfersOf(id);
 
       releaseLegs(tx, and(eq(postings.accountId, id), inArray(postings.transactionId, transfers)));
       tx.delete(transactions).where(inArray(transactions.id, inThisAccount)).run();
@@ -125,5 +133,23 @@ export class AccountRepository {
     });
 
     return true;
+  }
+
+  /** Transactions between this account and another. */
+  private transfersOf(id: string) {
+    const inThisAccount = this.db
+      .select({ id: postings.transactionId })
+      .from(postings)
+      .where(eq(postings.accountId, id));
+    return this.db
+      .select({ id: postings.transactionId })
+      .from(postings)
+      .where(
+        and(
+          isNotNull(postings.accountId),
+          ne(postings.accountId, id),
+          inArray(postings.transactionId, inThisAccount),
+        ),
+      );
   }
 }

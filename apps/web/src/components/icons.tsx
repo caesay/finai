@@ -100,6 +100,15 @@ export function AuditIcon(props: IconProps) {
   );
 }
 
+/** Icons8 "Calendar" — forma-light-sharp. */
+export function SubscriptionsIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M 7 2 L 7 2.75 L 7 3 L 3 3 L 3 3.75 L 3 21 L 21 21 L 21 3 L 17 3 L 17 2.75 L 17 2 L 15.5 2 L 15.5 2.75 L 15.5 3 L 8.5 3 L 8.5 2.75 L 8.5 2 L 7 2 z M 4.5 4.5 L 7 4.5 L 7 5.25 L 7 6 L 8.5 6 L 8.5 5.25 L 8.5 4.5 L 15.5 4.5 L 15.5 5.25 L 15.5 6 L 17 6 L 17 5.25 L 17 4.5 L 19.5 4.5 L 19.5 8 L 4.5 8 L 4.5 4.5 z M 4.5 9.5 L 19.5 9.5 L 19.5 19.5 L 4.5 19.5 L 4.5 9.5 z" />
+    </Icon>
+  );
+}
+
 /** Icons8 "Edit Pencil" — forma-light-sharp. */
 export function EditIcon(props: IconProps) {
   return (

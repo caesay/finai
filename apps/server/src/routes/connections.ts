@@ -228,6 +228,12 @@ export async function connectionRoutes(app: FastifyInstance): Promise<void> {
 
         const account = await app.repositories.accounts.get(plan.accountId);
         if (!account) return badRequest(reply, 'Unknown account');
+        if (link.currency !== null && link.currency !== account.currency) {
+          return badRequest(
+            reply,
+            `${link.name} is in ${link.currency}, but ${account.bank} — ${account.name} is in ${account.currency}`,
+          );
+        }
 
         await app.repositories.connections.updateAccount(link.id, {
           accountId: account.id,

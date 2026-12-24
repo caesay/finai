@@ -37,15 +37,18 @@ function testPattern(source: string, texts: string[][]): boolean[] {
   }
 }
 
-/** The rows a rule matches, whatever category they already have. */
+/**
+ * The rows a rule matches, whatever category they already have. Limits are in the
+ * home currency, so a row whose exchange rate is unknown matches no rule with one.
+ */
 export function matching(
   rule: Omit<RuleInput, 'name' | 'note' | 'categoryId' | 'pattern'> & { pattern: string },
   rows: RuleSubject[],
 ): RuleSubject[] {
   const eligible = rows.filter(
     (row) =>
-      Math.abs(row.amountMinor) >= (rule.minAmountMinor ?? 0) &&
-      Math.abs(row.amountMinor) <= (rule.maxAmountMinor ?? Infinity) &&
+      (rule.minAmountMinor === null || sizeOf(row) >= rule.minAmountMinor) &&
+      (rule.maxAmountMinor === null || sizeOf(row) <= rule.maxAmountMinor) &&
       (rule.accountId === null || row.accountId === rule.accountId) &&
       (rule.direction === null || (rule.direction === 'in') === row.amountMinor > 0),
   );
@@ -54,4 +57,9 @@ export function matching(
     eligible.map((row) => [row.description, ...(row.notes === null ? [] : [row.notes])]),
   );
   return eligible.filter((_, index) => hits[index]);
+}
+
+/** NaN compares false with everything, which is what an unknown amount should do. */
+function sizeOf(row: RuleSubject): number {
+  return Math.abs(row.homeAmountMinor ?? NaN);
 }

@@ -25,6 +25,7 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
   app.post('/accounts', async (request, reply) => {
     const input = accountInputSchema.parse(request.body);
     const account = await app.repositories.accounts.create(input);
+    void app.rates.ensure();
 
     await app.repositories.audit.record({
       actor: 'user',

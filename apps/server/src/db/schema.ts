@@ -1,4 +1,4 @@
-import { index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { index, integer, primaryKey, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 /**
  * SQLite schema. Kept dialect-specific on purpose — a Postgres move rewrites
@@ -124,6 +124,8 @@ export const reviewRuns = sqliteTable(
   'review_runs',
   {
     id: text('id').primaryKey(),
+    /** ReviewRunKind. */
+    kind: text('kind').notNull().default('import'),
     startedAt: text('started_at').notNull(),
     finishedAt: text('finished_at'),
     status: text('status').notNull(),
@@ -215,6 +217,61 @@ export const budgetAssignments = sqliteTable(
     updatedAt: text('updated_at').notNull(),
   },
   (table) => [primaryKey({ columns: [table.categoryId, table.currency, table.effectiveMonth] })],
+);
+
+/** What one unit of a currency was worth in the home currency on a day. */
+export const exchangeRates = sqliteTable(
+  'exchange_rates',
+  {
+    currency: text('currency').notNull(),
+    /** YYYY-MM-DD. */
+    date: text('date').notNull(),
+    rate: real('rate').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.currency, table.date] }),
+    index('exchange_rates_date_idx').on(table.date),
+  ],
+);
+
+/** See the Subscription contract. Limits are in the home currency. */
+export const subscriptions = sqliteTable('subscriptions', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  status: text('status').notNull(),
+  amountMinor: integer('amount_minor').notNull(),
+  currency: text('currency').notNull(),
+  cycleUnit: text('cycle_unit').notNull(),
+  cycleCount: integer('cycle_count').notNull(),
+  nextPaymentAt: text('next_payment_at'),
+  pattern: text('pattern'),
+  accountId: text('account_id').references(() => accounts.id, { onDelete: 'set null' }),
+  minAmountMinor: integer('min_amount_minor'),
+  maxAmountMinor: integer('max_amount_minor'),
+  notes: text('notes'),
+  reason: text('reason'),
+  confidence: integer('confidence'),
+  archivedAt: text('archived_at'),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+});
+
+/** Payments of a subscription, and rows the user has said are not. */
+export const subscriptionLinks = sqliteTable(
+  'subscription_links',
+  {
+    subscriptionId: text('subscription_id')
+      .notNull()
+      .references(() => subscriptions.id, { onDelete: 'cascade' }),
+    postingId: text('posting_id')
+      .notNull()
+      .references(() => postings.id, { onDelete: 'cascade' }),
+    /** 'linked' or 'excluded'. */
+    state: text('state').notNull(),
+    /** 'match' is worked out again whenever anything changes; the others stay. */
+    source: text('source').notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.subscriptionId, table.postingId] })],
 );
 
 /**

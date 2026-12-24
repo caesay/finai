@@ -20,7 +20,7 @@ export class ReviewRunRepository {
   constructor(private readonly db: Db) {}
 
   async start(
-    input: Pick<ReviewRunSummary, 'model' | 'transactionCount' | 'from' | 'to'>,
+    input: Pick<ReviewRunSummary, 'kind' | 'model' | 'transactionCount' | 'from' | 'to'>,
   ): Promise<string> {
     const id = randomUUID();
     await this.db.insert(reviewRuns).values({
@@ -92,6 +92,7 @@ export class ReviewRunRepository {
 /** Everything but the transcript, which can be long. */
 const summary = {
   id: reviewRuns.id,
+  kind: reviewRuns.kind,
   startedAt: reviewRuns.startedAt,
   finishedAt: reviewRuns.finishedAt,
   status: reviewRuns.status,
@@ -109,9 +110,12 @@ const summary = {
   error: reviewRuns.error,
 };
 
-function toSummary(row: Omit<ReviewRunSummary, 'status'> & { status: string }): ReviewRunSummary {
+function toSummary(
+  row: Omit<ReviewRunSummary, 'status' | 'kind'> & { status: string; kind: string },
+): ReviewRunSummary {
   return {
     ...row,
+    kind: row.kind === 'subscriptions' ? 'subscriptions' : 'import',
     status: row.status === 'running' || row.status === 'failed' ? row.status : 'done',
   };
 }

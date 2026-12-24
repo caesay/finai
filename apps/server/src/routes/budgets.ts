@@ -5,13 +5,11 @@ import { assignBudget } from '../budgets/assign.js';
 import { badRequest, notFound } from '../lib/errors.js';
 
 const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Expected a month like 2026-08');
-const currencySchema = z.string().trim().length(3).toUpperCase();
 
-const querySchema = z.object({ month: monthSchema, currency: currencySchema.optional() });
+const querySchema = z.object({ month: monthSchema });
 const paramsSchema = z.object({ categoryId: z.string().uuid() });
 
 const assignmentSchema = z.object({
-  currency: currencySchema,
   month: monthSchema,
   scope: z.enum(['year', 'month', 'next-year']),
   amount: z
@@ -24,8 +22,8 @@ const assignmentSchema = z.object({
 
 export async function budgetRoutes(app: FastifyInstance): Promise<void> {
   app.get('/budgets', async (request) => {
-    const { month, currency } = querySchema.parse(request.query);
-    return app.repositories.budgets.month(month, currency);
+    const { month } = querySchema.parse(request.query);
+    return app.repositories.budgets.month(month);
   });
 
   /** Sets or stops a category's budget, and returns the month it was changed from. */
@@ -41,6 +39,6 @@ export async function budgetRoutes(app: FastifyInstance): Promise<void> {
     if (!category) return notFound(reply, 'Category not found');
 
     await assignBudget(app.repositories, categoryId, input, 'user');
-    return app.repositories.budgets.month(input.month, input.currency);
+    return app.repositories.budgets.month(input.month);
   });
 }

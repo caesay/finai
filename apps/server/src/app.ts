@@ -12,6 +12,8 @@ import { startConnectionSync } from './connections/scheduler.js';
 import type { Config } from './config.js';
 import { openDatabase, openMemoryDatabase } from './db/client.js';
 import { createRepositories, type Repositories } from './db/repositories/index.js';
+import { createFixer } from './rates/fixer.js';
+import { RateService } from './rates/service.js';
 import { Reviewer } from './review/reviewer.js';
 import { registerRoutes } from './routes/index.js';
 
@@ -62,19 +64,29 @@ export async function buildApp(config: Config, model?: LanguageModel): Promise<F
   await repositories.reviewRuns.closeInterrupted();
 
   const assistant = new Assistant(config, model);
-  const reviewer = new Reviewer({ repositories, assistant, log: app.log });
+  const rates = new RateService({
+    repository: repositories.exchangeRates,
+    source: config.fixerApiKey ? createFixer(config.fixerApiUrl, config.fixerApiKey) : null,
+    log: app.log,
+  });
+  const reviewer = new Reviewer({ repositories, assistant, rates, log: app.log });
 
   app.decorate('config', config);
   app.decorate('assistant', assistant);
   app.decorate('reviewer', reviewer);
+  app.decorate('rates', rates);
   app.decorate('chatStore', chatStore);
   app.decorate('repositories', repositories);
   app.decorate('providers', createProviders(config));
   app.addHook('onClose', async () => {
+    // Rates first, because a review waits for them.
+    await rates.stop();
     await reviewer.stop();
     database.close();
   });
 
+  // Brings in the rates for anything that was here before there was a key.
+  void rates.ensure();
   startConnectionSync(app);
 
   await app.register(registerRoutes, { prefix: '/api' });
@@ -121,5 +133,6 @@ declare module 'fastify' {
     repositories: Repositories;
     providers: ProviderRegistry;
     reviewer: Reviewer;
+    rates: RateService;
   }
 }
