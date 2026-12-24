@@ -1,14 +1,15 @@
 import { randomUUID } from 'node:crypto';
 
 import type { Account, AccountConnection, AccountInput, AccountType } from '@finai/shared';
-import { asc, eq, getTableColumns, sql } from 'drizzle-orm';
+import { and, asc, eq, getTableColumns, inArray, isNotNull, ne, sql } from 'drizzle-orm';
 
 import type { Db } from '../client.js';
-import { accounts, transactions } from '../schema.js';
+import { accounts, postings, transactions } from '../schema.js';
 import { ConnectionRepository } from './connections.js';
+import { releaseLegs } from './transactions.js';
 
 /**
- * Account balances are derived: opening balance plus every transaction. Storing
+ * Account balances are derived: opening balance plus every posting. Storing
  * a running balance would drift the moment a transaction is edited or deleted.
  */
 export class AccountRepository {
@@ -25,11 +26,11 @@ export class AccountRepository {
       this.db
         .select({
           ...getTableColumns(accounts),
-          movementMinor: sql<number>`coalesce(sum(${transactions.amountMinor}), 0)`,
-          transactionCount: sql<number>`count(${transactions.id})`,
+          movementMinor: sql<number>`coalesce(sum(${postings.amountMinor}), 0)`,
+          transactionCount: sql<number>`count(${postings.id})`,
         })
         .from(accounts)
-        .leftJoin(transactions, eq(transactions.accountId, accounts.id))
+        .leftJoin(postings, eq(postings.accountId, accounts.id))
         .groupBy(accounts.id)
         .orderBy(asc(accounts.bank), asc(accounts.name)),
       this.links.statusByAccount() as Promise<Map<string, AccountConnection>>,
@@ -94,11 +95,35 @@ export class AccountRepository {
     return this.get(id);
   }
 
+  /**
+   * Takes the account's transactions with it. The other half of a transfer
+   * belongs to an account that is staying, so it is kept, uncategorized.
+   */
   async delete(id: string): Promise<boolean> {
     const existing = await this.get(id);
     if (!existing) return false;
 
-    await this.db.delete(accounts).where(eq(accounts.id, id));
+    this.db.transaction((tx) => {
+      const inThisAccount = tx
+        .select({ id: postings.transactionId })
+        .from(postings)
+        .where(eq(postings.accountId, id));
+      const transfers = tx
+        .select({ id: postings.transactionId })
+        .from(postings)
+        .where(
+          and(
+            isNotNull(postings.accountId),
+            ne(postings.accountId, id),
+            inArray(postings.transactionId, inThisAccount),
+          ),
+        );
+
+      releaseLegs(tx, and(eq(postings.accountId, id), inArray(postings.transactionId, transfers)));
+      tx.delete(transactions).where(inArray(transactions.id, inThisAccount)).run();
+      tx.delete(accounts).where(eq(accounts.id, id)).run();
+    });
+
     return true;
   }
 }

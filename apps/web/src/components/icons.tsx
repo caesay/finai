@@ -37,6 +37,12 @@ export function OverviewIcon(props: IconProps) {
   );
 }
 
+/**
+ * Shares the Overview icon for now: a budget icon has to come from the Icons8 MCP
+ * server, which was not connected when the Budgets page was added.
+ */
+export const BudgetsIcon = OverviewIcon;
+
 /** Icons8 "Bank Building" — forma-light-sharp. */
 export function AccountsIcon(props: IconProps) {
   return (

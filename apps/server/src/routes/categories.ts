@@ -9,6 +9,7 @@ const categoryInputSchema = z.object({
     .string()
     .regex(/^#[0-9a-fA-F]{6}$/, 'Colour must be a hex value like #22d3ee')
     .optional(),
+  kind: z.enum(['expense', 'income']).optional(),
 });
 
 const idParams = z.object({ id: z.string().uuid() });
@@ -43,6 +44,15 @@ export async function categoryRoutes(app: FastifyInstance): Promise<void> {
     const before = await app.repositories.categories.get(id);
     if (!before) return notFound(reply, 'Category not found');
 
+    if (input.kind === 'income' && (await app.repositories.budgets.hasBudget(id))) {
+      return fail(
+        reply,
+        409,
+        'category_budgeted',
+        `${before.name} has a budget. Only spending can be budgeted, so it cannot become income.`,
+      );
+    }
+
     const category = await app.repositories.categories.update(id, input);
     if (!category) return notFound(reply, 'Category not found');
 
@@ -51,11 +61,10 @@ export async function categoryRoutes(app: FastifyInstance): Promise<void> {
       entity: 'category',
       entityId: id,
       action: 'update',
-      summary: `Renamed category ${before.name} to ${category.name}`,
-      changes:
-        before.name === category.name
-          ? []
-          : [{ field: 'name', from: before.name, to: category.name }],
+      summary: `Updated category ${category.name}`,
+      changes: (['name', 'color', 'kind'] as const)
+        .filter((field) => before[field] !== category[field])
+        .map((field) => ({ field, from: before[field], to: category[field] })),
     });
 
     return category;

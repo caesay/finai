@@ -135,4 +135,76 @@ export const MIGRATIONS: Migration[] = [
     name: '0004_drop_automations',
     statements: [`DROP TABLE IF EXISTS automations`],
   },
+  {
+    name: '0005_double_entry',
+    statements: [
+      // A transaction used to be one row: an account, an amount and a category.
+      // It becomes a set of postings that sum to zero, so that a transfer is one
+      // transaction between two accounts rather than an expense plus some income.
+      `ALTER TABLE transactions RENAME TO transactions_single_entry`,
+      `CREATE TABLE transactions (
+        id TEXT PRIMARY KEY NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'normal',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
+      // account_id has no ON DELETE action on purpose: letting the database
+      // remove one leg would leave the rest of the transaction unbalanced, so
+      // the account repository settles those before the account goes.
+      `CREATE TABLE postings (
+        id TEXT PRIMARY KEY NOT NULL,
+        transaction_id TEXT NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+        account_id TEXT REFERENCES accounts(id),
+        category_id TEXT REFERENCES categories(id) ON DELETE SET NULL,
+        amount_minor INTEGER NOT NULL,
+        posted_at TEXT,
+        description TEXT,
+        notes TEXT,
+        external_id TEXT,
+        statement_balance_minor INTEGER,
+        CHECK (account_id IS NULL OR category_id IS NULL),
+        CHECK (account_id IS NULL OR (posted_at IS NOT NULL AND description IS NOT NULL))
+      )`,
+      `INSERT INTO transactions (id, kind, created_at, updated_at)
+        SELECT id, kind, created_at, updated_at FROM transactions_single_entry`,
+      `INSERT INTO postings (id, transaction_id, account_id, amount_minor, posted_at,
+          description, notes, external_id, statement_balance_minor)
+        SELECT id, id, account_id, amount_minor, posted_at,
+          description, notes, external_id, statement_balance_minor
+        FROM transactions_single_entry`,
+      `INSERT INTO postings (id, transaction_id, category_id, amount_minor)
+        SELECT lower(hex(randomblob(16))), id, category_id, -amount_minor
+        FROM transactions_single_entry`,
+      `DROP TABLE transactions_single_entry`,
+      `CREATE INDEX postings_transaction_idx ON postings(transaction_id)`,
+      `CREATE INDEX postings_account_idx ON postings(account_id, posted_at)`,
+      `CREATE INDEX postings_category_idx ON postings(category_id)`,
+      // Looking for the other half of a transfer is a search by amount.
+      `CREATE INDEX postings_amount_idx ON postings(amount_minor)`,
+      // Pairs the user has said are not a transfer, smaller id first.
+      `CREATE TABLE dismissed_transfers (
+        posting_a TEXT NOT NULL REFERENCES postings(id) ON DELETE CASCADE,
+        posting_b TEXT NOT NULL REFERENCES postings(id) ON DELETE CASCADE,
+        PRIMARY KEY (posting_a, posting_b)
+      )`,
+    ],
+  },
+  {
+    name: '0006_budgets',
+    statements: [
+      `ALTER TABLE categories ADD COLUMN kind TEXT NOT NULL DEFAULT 'expense'`,
+      `UPDATE categories SET kind = 'income' WHERE name = 'Income'`,
+      // Each row says what a category's budget is from one month onwards, until
+      // the next row. A null amount means it has no budget from then on.
+      `CREATE TABLE budget_assignments (
+        category_id TEXT NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+        currency TEXT NOT NULL,
+        effective_month TEXT NOT NULL,
+        period TEXT NOT NULL,
+        amount_minor INTEGER,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (category_id, currency, effective_month)
+      )`,
+    ],
+  },
 ];

@@ -5,16 +5,57 @@ import type {
   TransactionInput,
   TransactionPage,
   TransactionQuery,
+  TransactionSplit,
+  TransactionSplitInput,
   TransactionTotals,
+  TransferLeg,
 } from '@finai/shared';
-import { and, asc, count, desc, eq, gte, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
+import { alias } from 'drizzle-orm/sqlite-core';
 
 import type { Db } from '../client.js';
-import { accounts, categories, transactions } from '../schema.js';
+import { accounts, categories, dismissedTransfers, postings, transactions } from '../schema.js';
 
 const DEFAULT_PAGE_SIZE = 25;
 const MAX_PAGE_SIZE = 200;
 
+/** Banks rarely take longer than this to show both halves of a transfer. */
+const SUGGESTED_TRANSFER_DAYS = 4;
+/** How far apart two rows can be and still be offered when pairing by hand. */
+const TRANSFER_CANDIDATE_DAYS = 30;
+
+/** The other account's posting, present only when the transaction is a transfer. */
+const other = alias(postings, 'other');
+const otherAccount = alias(accounts, 'other_account');
+
+type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
+type NewPosting = Omit<typeof postings.$inferInsert, 'transactionId'>;
+
+/** A change that would leave the books unbalanced. Fastify answers it with a 400. */
+export class LedgerError extends Error {
+  readonly statusCode = 400;
+}
+
+/**
+ * The ledger. Callers see statement lines — one account posting each, with
+ * whatever balances it attached — and this is the only place that knows about
+ * the postings underneath and keeps every transaction summing to zero.
+ */
 export class TransactionRepository {
   constructor(private readonly db: Db) {}
 
@@ -22,13 +63,10 @@ export class TransactionRepository {
     const page = Math.max(1, query.page ?? 1);
     const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, query.pageSize ?? DEFAULT_PAGE_SIZE));
     const where = buildWhere(query);
+    const counted = countedAmount(query);
 
     const [rows, [totalRow], [totalsRow]] = await Promise.all([
-      this.db
-        .select(selection)
-        .from(transactions)
-        .innerJoin(accounts, eq(accounts.id, transactions.accountId))
-        .leftJoin(categories, eq(categories.id, transactions.categoryId))
+      this.statementLines()
         .where(where)
         .orderBy(...buildOrder(query))
         .limit(pageSize)
@@ -36,17 +74,21 @@ export class TransactionRepository {
 
       this.db
         .select({ value: count() })
-        .from(transactions)
-        .innerJoin(accounts, eq(accounts.id, transactions.accountId))
+        .from(postings)
+        .innerJoin(transactions, eq(transactions.id, postings.transactionId))
+        .innerJoin(accounts, eq(accounts.id, postings.accountId))
+        .leftJoin(other, isOtherLeg)
         .where(where),
 
       this.db
         .select({
-          inMinor: sql<number>`coalesce(sum(case when ${transactions.amountMinor} > 0 then ${transactions.amountMinor} else 0 end), 0)`,
-          outMinor: sql<number>`coalesce(sum(case when ${transactions.amountMinor} < 0 then ${transactions.amountMinor} else 0 end), 0)`,
+          inMinor: sql<number>`coalesce(sum(max(${counted}, 0)), 0)`,
+          outMinor: sql<number>`coalesce(sum(min(${counted}, 0)), 0)`,
         })
-        .from(transactions)
-        .innerJoin(accounts, eq(accounts.id, transactions.accountId))
+        .from(postings)
+        .innerJoin(transactions, eq(transactions.id, postings.transactionId))
+        .innerJoin(accounts, eq(accounts.id, postings.accountId))
+        .leftJoin(other, isOtherLeg)
         .where(where),
     ]);
 
@@ -58,7 +100,7 @@ export class TransactionRepository {
     };
 
     return {
-      items: rows.map(toTransaction),
+      items: await this.hydrate(rows),
       page,
       pageSize,
       total,
@@ -68,35 +110,31 @@ export class TransactionRepository {
   }
 
   async get(id: string): Promise<Transaction | null> {
-    const rows = await this.db
-      .select(selection)
-      .from(transactions)
-      .innerJoin(accounts, eq(accounts.id, transactions.accountId))
-      .leftJoin(categories, eq(categories.id, transactions.categoryId))
-      .where(eq(transactions.id, id))
-      .limit(1);
-
-    const row = rows[0];
-    return row ? toTransaction(row) : null;
+    const rows = await this.statementLines().where(eq(postings.id, id)).limit(1);
+    const [transaction] = await this.hydrate(rows);
+    return transaction ?? null;
   }
 
   async create(input: TransactionInput): Promise<Transaction> {
-    const now = new Date().toISOString();
     const id = randomUUID();
+    const splits = input.splits ?? [
+      { categoryId: input.categoryId ?? null, amountMinor: input.amountMinor },
+    ];
 
-    await this.db.insert(transactions).values({
-      id,
-      accountId: input.accountId,
-      postedAt: input.postedAt,
-      description: input.description,
-      amountMinor: input.amountMinor,
-      categoryId: input.categoryId ?? null,
-      externalId: input.externalId ?? null,
-      notes: input.notes ?? null,
-      statementBalanceMinor: input.statementBalanceMinor ?? null,
-      kind: input.kind ?? 'normal',
-      createdAt: now,
-      updatedAt: now,
+    this.db.transaction((tx) => {
+      insertTransaction(tx, input.kind ?? 'normal', [
+        {
+          id,
+          accountId: input.accountId,
+          amountMinor: input.amountMinor,
+          postedAt: input.postedAt,
+          description: input.description,
+          notes: input.notes ?? null,
+          externalId: input.externalId ?? null,
+          statementBalanceMinor: input.statementBalanceMinor ?? null,
+        },
+        ...splits.map(toCategoryPosting),
+      ]);
     });
 
     const created = await this.get(id);
@@ -104,28 +142,43 @@ export class TransactionRepository {
     return created;
   }
 
-  async update(id: string, input: Partial<TransactionInput>): Promise<Transaction | null> {
+  async update(
+    id: string,
+    input: Partial<Omit<TransactionInput, 'accountId'>>,
+  ): Promise<Transaction | null> {
     const existing = await this.get(id);
     if (!existing) return null;
 
-    await this.db
-      .update(transactions)
-      .set({
-        accountId: input.accountId ?? existing.accountId,
-        postedAt: input.postedAt ?? existing.postedAt,
-        description: input.description ?? existing.description,
-        amountMinor: input.amountMinor ?? existing.amountMinor,
-        categoryId: input.categoryId === undefined ? existing.categoryId : input.categoryId,
-        externalId: input.externalId === undefined ? existing.externalId : input.externalId,
-        notes: input.notes === undefined ? existing.notes : input.notes,
-        statementBalanceMinor:
-          input.statementBalanceMinor === undefined
-            ? existing.statementBalanceMinor
-            : input.statementBalanceMinor,
-        kind: input.kind ?? existing.kind,
-        updatedAt: new Date().toISOString(),
-      })
-      .where(eq(transactions.id, id));
+    const amountMinor = input.amountMinor ?? existing.amountMinor;
+    const splits = resplit(existing, input, amountMinor);
+
+    this.db.transaction((tx) => {
+      const transactionId = transactionOf(tx, id);
+
+      tx.update(postings)
+        .set({
+          amountMinor,
+          postedAt: input.postedAt ?? existing.postedAt,
+          description: input.description ?? existing.description,
+          notes: input.notes === undefined ? existing.notes : input.notes,
+          externalId: input.externalId === undefined ? existing.externalId : input.externalId,
+          statementBalanceMinor:
+            input.statementBalanceMinor === undefined
+              ? existing.statementBalanceMinor
+              : input.statementBalanceMinor,
+        })
+        .where(eq(postings.id, id))
+        .run();
+
+      if (splits) replaceCategories(tx, transactionId, splits);
+
+      tx.update(transactions)
+        .set({ kind: input.kind ?? existing.kind, updatedAt: new Date().toISOString() })
+        .where(eq(transactions.id, transactionId))
+        .run();
+
+      assertBalanced(tx, transactionId);
+    });
 
     return this.get(id);
   }
@@ -134,8 +187,116 @@ export class TransactionRepository {
     const existing = await this.get(id);
     if (!existing) return false;
 
-    await this.db.delete(transactions).where(eq(transactions.id, id));
+    this.db.transaction((tx) => {
+      const transactionId = transactionOf(tx, id);
+
+      if (existing.transfer) {
+        // The other account's half still happened.
+        releaseLegs(tx, eq(postings.id, id));
+        assertBalanced(tx, transactionId);
+      } else {
+        tx.delete(transactions).where(eq(transactions.id, transactionId)).run();
+      }
+    });
+
     return true;
+  }
+
+  /** Rows in other accounts that could be the other half, nearest date first. */
+  async transferCandidates(id: string): Promise<TransferLeg[]> {
+    const existing = await this.get(id);
+    if (!existing || existing.transfer) return [];
+
+    const distance = sql<number>`abs(julianday(${postings.postedAt}) - julianday(${existing.postedAt}))`;
+
+    const rows = await this.db
+      .select(legSelection)
+      .from(postings)
+      .innerJoin(transactions, eq(transactions.id, postings.transactionId))
+      .innerJoin(accounts, eq(accounts.id, postings.accountId))
+      .leftJoin(other, isOtherLeg)
+      .where(
+        and(
+          eq(postings.amountMinor, negate(existing.amountMinor)),
+          ne(postings.accountId, existing.accountId),
+          eq(accounts.currency, existing.currency),
+          eq(transactions.kind, 'normal'),
+          isNull(other.id),
+          sql`${distance} <= ${TRANSFER_CANDIDATE_DAYS}`,
+        ),
+      )
+      .orderBy(distance, asc(postings.id))
+      .limit(50);
+
+    return rows.map(toLeg);
+  }
+
+  /** Turns two statement lines into one transfer. Any categories they had go. */
+  async pairTransfer(id: string, otherId: string): Promise<Transaction> {
+    const [from, to] = await Promise.all([this.get(id), this.get(otherId)]);
+    if (!from || !to) throw new LedgerError('One of those transactions no longer exists');
+    if (from.transfer || to.transfer) {
+      throw new LedgerError('One of those transactions is already part of a transfer');
+    }
+    if (from.accountId === to.accountId) {
+      throw new LedgerError('A transfer has to be between two different accounts');
+    }
+    if (from.currency !== to.currency || from.amountMinor + to.amountMinor !== 0) {
+      throw new LedgerError('The two halves of a transfer have to cancel each other out');
+    }
+    if (from.kind !== 'normal' || to.kind !== 'normal') {
+      throw new LedgerError('A balance adjustment cannot be part of a transfer');
+    }
+
+    this.db.transaction((tx) => {
+      const kept = transactionOf(tx, id);
+      const absorbed = transactionOf(tx, otherId);
+
+      tx.delete(postings)
+        .where(and(eq(postings.transactionId, kept), isNull(postings.accountId)))
+        .run();
+      tx.update(postings).set({ transactionId: kept }).where(eq(postings.id, otherId)).run();
+      tx.delete(transactions).where(eq(transactions.id, absorbed)).run();
+
+      touch(tx, kept);
+      assertBalanced(tx, kept);
+    });
+
+    return (await this.get(id)) as Transaction;
+  }
+
+  /** Splits a transfer back into two statement lines, both uncategorized. */
+  async unpairTransfer(id: string): Promise<Transaction | null> {
+    const existing = await this.get(id);
+    if (!existing) return null;
+    const { transfer } = existing;
+    if (!transfer) throw new LedgerError('That transaction is not a transfer');
+
+    this.db.transaction((tx) => {
+      const kept = transactionOf(tx, id);
+      const separated = insertTransactionRow(tx, 'normal');
+
+      tx.update(postings)
+        .set({ transactionId: separated })
+        .where(eq(postings.id, transfer.id))
+        .run();
+      replaceCategories(tx, kept, [{ categoryId: null, amountMinor: existing.amountMinor }]);
+      replaceCategories(tx, separated, [
+        { categoryId: null, amountMinor: negate(existing.amountMinor) },
+      ]);
+
+      touch(tx, kept);
+      assertBalanced(tx, kept);
+      assertBalanced(tx, separated);
+    });
+
+    return this.get(id);
+  }
+
+  /** Stops two rows being suggested as a transfer. They can still be paired by hand. */
+  async dismissTransfer(id: string, otherId: string): Promise<void> {
+    const [postingA, postingB] = [id, otherId].sort() as [string, string];
+    await this.db.insert(dismissedTransfers).values({ postingA, postingB }).onConflictDoNothing();
   }
 
   /** Returns the ids that already exist for the given account, for import dedupe. */
@@ -143,9 +304,9 @@ export class TransactionRepository {
     if (externalIds.length === 0) return new Set();
 
     const rows = await this.db
-      .select({ externalId: transactions.externalId })
-      .from(transactions)
-      .where(eq(transactions.accountId, accountId));
+      .select({ externalId: postings.externalId })
+      .from(postings)
+      .where(eq(postings.accountId, accountId));
 
     const wanted = new Set(externalIds);
     return new Set(
@@ -162,48 +323,291 @@ export class TransactionRepository {
    */
   async latestPostedAt(accountId: string): Promise<string | null> {
     const rows = await this.db
-      .select({ postedAt: sql<string | null>`max(${transactions.postedAt})` })
-      .from(transactions)
-      .where(eq(transactions.accountId, accountId))
+      .select({ postedAt: sql<string | null>`max(${postings.postedAt})` })
+      .from(postings)
+      .where(eq(postings.accountId, accountId))
       .limit(1);
 
     return rows[0]?.postedAt ?? null;
   }
+
+  private statementLines() {
+    return this.db
+      .select({
+        ...legSelection,
+        transactionId: postings.transactionId,
+        amountMinor: postings.amountMinor,
+        externalId: postings.externalId,
+        notes: postings.notes,
+        statementBalanceMinor: postings.statementBalanceMinor,
+        kind: transactions.kind,
+        createdAt: transactions.createdAt,
+        updatedAt: transactions.updatedAt,
+        currency: accounts.currency,
+        transferId: other.id,
+        transferAccountId: other.accountId,
+        transferAccountName: otherAccount.name,
+        transferAccountBank: otherAccount.bank,
+        transferPostedAt: other.postedAt,
+        transferDescription: other.description,
+        suggestedId: suggestedTransfer,
+      })
+      .from(postings)
+      .innerJoin(transactions, eq(transactions.id, postings.transactionId))
+      .innerJoin(accounts, eq(accounts.id, postings.accountId))
+      .leftJoin(other, isOtherLeg)
+      .leftJoin(otherAccount, eq(otherAccount.id, other.accountId))
+      .$dynamic();
+  }
+
+  /** Attaches what balances each row: its categories, and any suggested pairing. */
+  private async hydrate(rows: Row[]): Promise<Transaction[]> {
+    if (rows.length === 0) return [];
+
+    const suggestedIds = rows.map((row) => row.suggestedId).filter((id) => id !== null);
+
+    const [splitRows, suggestedRows] = await Promise.all([
+      this.db
+        .select({
+          transactionId: postings.transactionId,
+          categoryId: postings.categoryId,
+          categoryName: categories.name,
+          categoryColor: categories.color,
+          amountMinor: postings.amountMinor,
+        })
+        .from(postings)
+        .leftJoin(categories, eq(categories.id, postings.categoryId))
+        .where(
+          and(
+            inArray(
+              postings.transactionId,
+              rows.map((row) => row.transactionId),
+            ),
+            isNull(postings.accountId),
+          ),
+        )
+        .orderBy(desc(sql`abs(${postings.amountMinor})`), asc(postings.id)),
+
+      suggestedIds.length === 0
+        ? Promise.resolve([])
+        : this.db
+            .select(legSelection)
+            .from(postings)
+            .innerJoin(accounts, eq(accounts.id, postings.accountId))
+            .where(inArray(postings.id, suggestedIds)),
+    ]);
+
+    const splits = new Map<string, TransactionSplit[]>();
+    for (const { transactionId, amountMinor, ...category } of splitRows) {
+      const list = splits.get(transactionId) ?? [];
+      list.push({ ...category, amountMinor: negate(amountMinor) });
+      splits.set(transactionId, list);
+    }
+
+    const suggested = new Map(suggestedRows.map((row) => [row.id, toLeg(row)]));
+
+    return rows.map((row) =>
+      toTransaction(
+        row,
+        splits.get(row.transactionId) ?? [],
+        row.suggestedId === null ? null : (suggested.get(row.suggestedId) ?? null),
+      ),
+    );
+  }
 }
 
-const selection = {
-  id: transactions.id,
-  accountId: transactions.accountId,
-  postedAt: transactions.postedAt,
-  description: transactions.description,
-  amountMinor: transactions.amountMinor,
-  categoryId: transactions.categoryId,
-  externalId: transactions.externalId,
-  notes: transactions.notes,
-  statementBalanceMinor: transactions.statementBalanceMinor,
-  kind: transactions.kind,
-  createdAt: transactions.createdAt,
-  updatedAt: transactions.updatedAt,
+/* ---------- writing postings ---------- */
+
+/** Avoids -0, which JSON and SQLite each treat in their own way. */
+function negate(amountMinor: number): number {
+  return 0 - amountMinor;
+}
+
+function toCategoryPosting(split: TransactionSplitInput): NewPosting {
+  return {
+    id: randomUUID(),
+    categoryId: split.categoryId,
+    amountMinor: negate(split.amountMinor),
+  };
+}
+
+function insertTransactionRow(tx: Tx, kind: string): string {
+  const id = randomUUID();
+  const now = new Date().toISOString();
+  tx.insert(transactions).values({ id, kind, createdAt: now, updatedAt: now }).run();
+  return id;
+}
+
+function insertTransaction(tx: Tx, kind: string, legs: NewPosting[]): void {
+  const transactionId = insertTransactionRow(tx, kind);
+  tx.insert(postings)
+    .values(legs.map((leg) => ({ ...leg, transactionId })))
+    .run();
+  assertBalanced(tx, transactionId);
+}
+
+function replaceCategories(tx: Tx, transactionId: string, splits: TransactionSplitInput[]): void {
+  tx.delete(postings)
+    .where(and(eq(postings.transactionId, transactionId), isNull(postings.accountId)))
+    .run();
+  tx.insert(postings)
+    .values(splits.map((split) => ({ ...toCategoryPosting(split), transactionId })))
+    .run();
+}
+
+/**
+ * Turns account postings into uncategorized ones, keeping their amounts. Used on
+ * one half of a transfer when it goes away, so the other half stays balanced and
+ * shows up as something to categorize.
+ */
+export function releaseLegs(tx: Tx, where: SQL | undefined): void {
+  tx.update(postings)
+    .set({
+      accountId: null,
+      postedAt: null,
+      description: null,
+      notes: null,
+      externalId: null,
+      statementBalanceMinor: null,
+    })
+    .where(where)
+    .run();
+}
+
+function touch(tx: Tx, transactionId: string): void {
+  tx.update(transactions)
+    .set({ updatedAt: new Date().toISOString() })
+    .where(eq(transactions.id, transactionId))
+    .run();
+}
+
+function transactionOf(tx: Tx, postingId: string): string {
+  const row = tx
+    .select({ transactionId: postings.transactionId })
+    .from(postings)
+    .where(eq(postings.id, postingId))
+    .get();
+  if (!row) throw new LedgerError('That transaction no longer exists');
+  return row.transactionId;
+}
+
+/** Runs inside the write, so throwing here undoes it. */
+function assertBalanced(tx: Tx, transactionId: string): void {
+  const row = tx
+    .select({ total: sql<number>`coalesce(sum(${postings.amountMinor}), 0)` })
+    .from(postings)
+    .where(eq(postings.transactionId, transactionId))
+    .get();
+  if (row?.total !== 0) {
+    throw new LedgerError('The split amounts have to add up to the transaction amount');
+  }
+}
+
+/** The categories an update leaves behind, or null when it does not touch them. */
+function resplit(
+  existing: Transaction,
+  input: Partial<TransactionInput>,
+  amountMinor: number,
+): TransactionSplitInput[] | null {
+  const amountChanged = amountMinor !== existing.amountMinor;
+  if (input.splits === undefined && input.categoryId === undefined && !amountChanged) return null;
+
+  if (existing.transfer) {
+    throw new LedgerError('That is a transfer between two accounts. Unpair it to change this.');
+  }
+
+  if (input.splits !== undefined) {
+    if (input.splits.length === 0) throw new LedgerError('A split needs at least one category');
+    return input.splits;
+  }
+  if (input.categoryId !== undefined) return [{ categoryId: input.categoryId, amountMinor }];
+  if (existing.splits.length > 1) {
+    throw new LedgerError('That transaction is split. Give the new split along with the amount.');
+  }
+  return [{ categoryId: existing.categoryId, amountMinor }];
+}
+
+/* ---------- reading them back ---------- */
+
+const isOtherLeg = and(
+  eq(other.transactionId, postings.transactionId),
+  isNotNull(other.accountId),
+  ne(other.id, postings.id),
+);
+
+const legSelection = {
+  id: postings.id,
+  accountId: accounts.id,
   accountName: accounts.name,
   accountBank: accounts.bank,
-  currency: accounts.currency,
-  categoryName: categories.name,
-  categoryColor: categories.color,
+  // Always set on an account's posting; the table has a CHECK for it.
+  postedAt: sql<string>`${postings.postedAt}`,
+  description: sql<string>`${postings.description}`,
 };
 
-type Row = {
-  [K in keyof typeof selection]: K extends 'categoryName' | 'categoryColor' | 'categoryId'
-    ? string | null
-    : K extends 'externalId' | 'notes'
-      ? string | null
-      : K extends 'statementBalanceMinor'
-        ? number | null
-        : K extends 'amountMinor'
-          ? number
-          : string;
-};
+/**
+ * The nearest unpaired row that would cancel this one out: another account, the
+ * same currency, the opposite amount, a few days apart, not already dismissed.
+ */
+const suggestedTransfer = sql<string | null>`(
+  case when ${transactions.kind} = 'normal' and ${other.id} is null and ${postings.amountMinor} <> 0
+  then (
+    select candidate.id
+    from postings candidate
+    inner join transactions candidate_transaction
+      on candidate_transaction.id = candidate.transaction_id
+    inner join accounts candidate_account on candidate_account.id = candidate.account_id
+    where candidate.amount_minor = -${postings.amountMinor}
+      and candidate.account_id <> ${postings.accountId}
+      and candidate_account.currency = ${accounts.currency}
+      and candidate_transaction.kind = 'normal'
+      and abs(julianday(candidate.posted_at) - julianday(${postings.postedAt}))
+        <= ${SUGGESTED_TRANSFER_DAYS}
+      and not exists (
+        select 1 from postings paired
+        where paired.transaction_id = candidate.transaction_id
+          and paired.account_id is not null
+          and paired.id <> candidate.id
+      )
+      and not exists (
+        select 1 from dismissed_transfers dismissed
+        where dismissed.posting_a = min(candidate.id, ${postings.id})
+          and dismissed.posting_b = max(candidate.id, ${postings.id})
+      )
+    order by abs(julianday(candidate.posted_at) - julianday(${postings.postedAt})), candidate.id
+    limit 1
+  ) end
+)`;
 
-function toTransaction(row: Row): Transaction {
+interface LegRow {
+  id: string;
+  accountId: string;
+  accountName: string;
+  accountBank: string;
+  postedAt: string;
+  description: string;
+}
+
+interface Row extends LegRow {
+  transactionId: string;
+  amountMinor: number;
+  externalId: string | null;
+  notes: string | null;
+  statementBalanceMinor: number | null;
+  kind: string;
+  createdAt: string;
+  updatedAt: string;
+  currency: string;
+  transferId: string | null;
+  transferAccountId: string | null;
+  transferAccountName: string | null;
+  transferAccountBank: string | null;
+  transferPostedAt: string | null;
+  transferDescription: string | null;
+  suggestedId: string | null;
+}
+
+function toLeg(row: LegRow): TransferLeg {
   return {
     id: row.id,
     accountId: row.accountId,
@@ -211,29 +615,83 @@ function toTransaction(row: Row): Transaction {
     accountBank: row.accountBank,
     postedAt: row.postedAt,
     description: row.description,
-    amountMinor: Number(row.amountMinor),
+  };
+}
+
+function toTransaction(
+  row: Row,
+  splits: TransactionSplit[],
+  suggestedTransferLeg: TransferLeg | null,
+): Transaction {
+  const only = splits.length === 1 ? splits[0] : undefined;
+
+  return {
+    ...toLeg(row),
+    amountMinor: row.amountMinor,
     currency: row.currency,
-    categoryId: row.categoryId,
-    categoryName: row.categoryName,
-    categoryColor: row.categoryColor,
+    categoryId: only?.categoryId ?? null,
+    categoryName: only?.categoryName ?? null,
+    categoryColor: only?.categoryColor ?? null,
+    splits,
+    transfer:
+      row.transferId === null
+        ? null
+        : {
+            id: row.transferId,
+            accountId: row.transferAccountId ?? '',
+            accountName: row.transferAccountName ?? '',
+            accountBank: row.transferAccountBank ?? '',
+            postedAt: row.transferPostedAt ?? '',
+            description: row.transferDescription ?? '',
+          },
+    suggestedTransfer: suggestedTransferLeg,
     externalId: row.externalId,
     notes: row.notes,
-    statementBalanceMinor:
-      row.statementBalanceMinor === null ? null : Number(row.statementBalanceMinor),
+    statementBalanceMinor: row.statementBalanceMinor,
     kind: row.kind === 'adjustment' ? 'adjustment' : 'normal',
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
 }
 
+/** Matches a transaction's category postings, for whichever category is asked for. */
+function categoryMatch(query: TransactionQuery): SQL | null {
+  if (query.categoryId) return sql`share.category_id = ${query.categoryId}`;
+  if (query.uncategorized) return sql`share.category_id is null`;
+  return null;
+}
+
+/** What a row contributes to the totals. See TransactionTotals. */
+function countedAmount(query: TransactionQuery): SQL {
+  const match = categoryMatch(query);
+  if (match) {
+    return sql`(
+      select -coalesce(sum(share.amount_minor), 0) from postings share
+      where share.transaction_id = ${postings.transactionId}
+        and share.account_id is null and ${match}
+    )`;
+  }
+
+  if (query.accountId) return sql`${postings.amountMinor}`;
+  return sql`(case when ${other.id} is null then ${postings.amountMinor} else 0 end)`;
+}
+
 function buildWhere(query: TransactionQuery): SQL | undefined {
   const clauses: (SQL | undefined)[] = [];
 
-  if (query.accountId) clauses.push(eq(transactions.accountId, query.accountId));
-  if (query.categoryId) clauses.push(eq(transactions.categoryId, query.categoryId));
-  if (query.uncategorized) clauses.push(isNull(transactions.categoryId));
-  if (query.from) clauses.push(gte(transactions.postedAt, query.from));
-  if (query.to) clauses.push(lte(transactions.postedAt, query.to));
+  if (query.accountId) clauses.push(eq(postings.accountId, query.accountId));
+  if (query.from) clauses.push(gte(postings.postedAt, query.from));
+  if (query.to) clauses.push(lte(postings.postedAt, query.to));
+  if (query.possibleTransfers) clauses.push(sql`${suggestedTransfer} is not null`);
+
+  const match = categoryMatch(query);
+  if (match) {
+    clauses.push(sql`exists (
+      select 1 from postings share
+      where share.transaction_id = ${postings.transactionId}
+        and share.account_id is null and ${match}
+    )`);
+  }
 
   const search = query.search?.trim();
   if (search) {
@@ -242,8 +700,8 @@ function buildWhere(query: TransactionQuery): SQL | undefined {
     const pattern = `%${escapeLike(search)}%`;
     clauses.push(
       or(
-        sql`${transactions.description} LIKE ${pattern} ESCAPE '\\'`,
-        sql`${transactions.notes} LIKE ${pattern} ESCAPE '\\'`,
+        sql`${postings.description} LIKE ${pattern} ESCAPE '\\'`,
+        sql`${postings.notes} LIKE ${pattern} ESCAPE '\\'`,
         sql`${accounts.name} LIKE ${pattern} ESCAPE '\\'`,
         sql`${accounts.bank} LIKE ${pattern} ESCAPE '\\'`,
       ),
@@ -260,11 +718,11 @@ function buildOrder(query: TransactionQuery): SQL[] {
 
   switch (query.sort) {
     case 'amountMinor':
-      return [direction(transactions.amountMinor), desc(transactions.createdAt)];
+      return [direction(postings.amountMinor), desc(transactions.createdAt)];
     case 'description':
-      return [direction(transactions.description), desc(transactions.postedAt)];
+      return [direction(postings.description), desc(postings.postedAt)];
     default:
-      return [direction(transactions.postedAt), desc(transactions.createdAt)];
+      return [direction(postings.postedAt), desc(transactions.createdAt)];
   }
 }
 

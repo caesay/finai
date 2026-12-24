@@ -64,6 +64,7 @@ export function createTools(deps: ToolDeps): ToolSet {
       description: 'Adds a category. Prefer an existing one; duplicates are a nuisance to merge.',
       inputSchema: {
         name: z.string().trim().min(1).max(60),
+        kind: z.enum(['expense', 'income']).optional().describe('Defaults to expense.'),
         color: z
           .string()
           .regex(/^#[0-9a-fA-F]{6}$/)
@@ -71,15 +72,21 @@ export function createTools(deps: ToolDeps): ToolSet {
           .describe('Hex colour for the chip, e.g. "#22d3ee".'),
       },
     },
-    async ({ name, color }) =>
-      json(await repositories.categories.create({ name, ...(color ? { color } : {}) })),
+    async ({ name, color, kind }) =>
+      json(
+        await repositories.categories.create({
+          name,
+          ...(color ? { color } : {}),
+          ...(kind ? { kind } : {}),
+        }),
+      ),
   );
 
   register(
     'list_transactions',
     {
       description:
-        'Transactions, newest first by default. Amounts are integer minor units and negative means money left the account. Use `uncategorized` to find what still needs a category.',
+        "Transactions, newest first by default. Amounts are integer minor units and negative means money left the account. Use `uncategorized` to find what still needs a category. `splits` says which categories a transaction is divided between. `transfer` is set when it moved money between two of the user's own accounts, which is neither income nor spending; `suggestedTransfer` is a guess the user has not confirmed, and only they can.",
       inputSchema: {
         page: z.number().int().min(1).optional(),
         pageSize: z.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
@@ -87,6 +94,10 @@ export function createTools(deps: ToolDeps): ToolSet {
         accountId: z.string().uuid().optional(),
         categoryId: z.string().uuid().optional(),
         uncategorized: z.boolean().optional(),
+        possibleTransfers: z
+          .boolean()
+          .optional()
+          .describe('Only rows that look like half of an unconfirmed transfer.'),
         from: z.string().optional().describe('Inclusive ISO date, e.g. "2026-08-01".'),
         to: z.string().optional().describe('Inclusive ISO date.'),
         sort: z.enum(['postedAt', 'amountMinor', 'description']).optional(),
@@ -99,7 +110,8 @@ export function createTools(deps: ToolDeps): ToolSet {
   register(
     'set_transaction_category',
     {
-      description: 'Sets or clears the category on one transaction.',
+      description:
+        'Sets or clears the category on one transaction. On a split transaction this replaces the split. It fails on a transfer, which has no category.',
       inputSchema: {
         transactionId: z.string().uuid(),
         categoryId: z.string().uuid().nullable().describe('null clears the category.'),
@@ -131,6 +143,27 @@ export function createTools(deps: ToolDeps): ToolSet {
   );
 
   register(
+    'get_budgets',
+    {
+      description:
+        'Budgets for one month, and all spending in it. Budgets restart every January: monthly ones add their amount each month and carry the difference forward, annual ones have the full amount from the start. `availableMinor` is what is left and is negative when over budget. `other` is spending no budget covers. In these figures spending is positive. Only the user can change a budget.',
+      inputSchema: {
+        month: z
+          .string()
+          .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
+          .describe('For example "2026-08".'),
+        currency: z
+          .string()
+          .length(3)
+          .optional()
+          .describe('Defaults to the one most accounts are held in.'),
+      },
+    },
+    async ({ month, currency }) =>
+      json(await repositories.budgets.month(month, currency?.toUpperCase())),
+  );
+
+  register(
     'list_connections',
     {
       description:
@@ -148,7 +181,7 @@ export function createTools(deps: ToolDeps): ToolSet {
         page: z.number().int().min(1).optional(),
         pageSize: z.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
         actors: z.array(z.enum(['user', 'assistant', 'system'])).optional(),
-        entity: z.enum(['transaction', 'account', 'category']).optional(),
+        entity: z.enum(['transaction', 'account', 'category', 'budget']).optional(),
         entityId: z.string().optional(),
       },
     },

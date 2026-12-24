@@ -1,4 +1,4 @@
-import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 /**
  * SQLite schema. Kept dialect-specific on purpose — a Postgres move rewrites
@@ -24,34 +24,88 @@ export const categories = sqliteTable('categories', {
   id: text('id').primaryKey(),
   name: text('name').notNull().unique(),
   color: text('color').notNull().default('#6b7280'),
+  kind: text('kind').notNull().default('expense'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 });
 
-export const transactions = sqliteTable(
-  'transactions',
+/**
+ * The ledger is double entry: a transaction is a set of postings that sum to
+ * zero. Everything about what the bank said lives on the account's posting,
+ * because the two halves of a transfer are described separately by two banks.
+ */
+export const transactions = sqliteTable('transactions', {
+  id: text('id').primaryKey(),
+  kind: text('kind').notNull().default('normal'),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+});
+
+/**
+ * With `accountId` set, a posting is a line on that account's statement and the
+ * bank columns are filled in. Without it, a posting is what the money was for:
+ * a category, or nothing yet when both ids are null.
+ *
+ * A transaction holds either one account posting and one or more category
+ * postings, or two account postings and nothing else, which is a transfer.
+ */
+export const postings = sqliteTable(
+  'postings',
   {
     id: text('id').primaryKey(),
-    accountId: text('account_id')
+    transactionId: text('transaction_id')
       .notNull()
-      .references(() => accounts.id, { onDelete: 'cascade' }),
-    postedAt: text('posted_at').notNull(),
-    description: text('description').notNull(),
-    amountMinor: integer('amount_minor').notNull(),
+      .references(() => transactions.id, { onDelete: 'cascade' }),
+    accountId: text('account_id').references(() => accounts.id),
     categoryId: text('category_id').references(() => categories.id, { onDelete: 'set null' }),
-    externalId: text('external_id'),
+    amountMinor: integer('amount_minor').notNull(),
+    postedAt: text('posted_at'),
+    description: text('description'),
     notes: text('notes'),
+    externalId: text('external_id'),
     /** Balance the statement reported after this row, when it carried one. */
     statementBalanceMinor: integer('statement_balance_minor'),
-    kind: text('kind').notNull().default('normal'),
-    createdAt: text('created_at').notNull(),
-    updatedAt: text('updated_at').notNull(),
   },
   (table) => [
-    index('transactions_account_idx').on(table.accountId),
-    index('transactions_posted_idx').on(table.postedAt),
-    index('transactions_category_idx').on(table.categoryId),
+    index('postings_transaction_idx').on(table.transactionId),
+    index('postings_account_idx').on(table.accountId, table.postedAt),
+    index('postings_category_idx').on(table.categoryId),
+    index('postings_amount_idx').on(table.amountMinor),
   ],
+);
+
+/** Pairs the user has said are not a transfer, smaller id first. */
+export const dismissedTransfers = sqliteTable(
+  'dismissed_transfers',
+  {
+    postingA: text('posting_a')
+      .notNull()
+      .references(() => postings.id, { onDelete: 'cascade' }),
+    postingB: text('posting_b')
+      .notNull()
+      .references(() => postings.id, { onDelete: 'cascade' }),
+  },
+  (table) => [primaryKey({ columns: [table.postingA, table.postingB] })],
+);
+
+/**
+ * What a category's budget is from one month onwards, until the next row for
+ * it. A null amount means it has no budget from then on.
+ */
+export const budgetAssignments = sqliteTable(
+  'budget_assignments',
+  {
+    categoryId: text('category_id')
+      .notNull()
+      .references(() => categories.id, { onDelete: 'cascade' }),
+    currency: text('currency').notNull(),
+    /** YYYY-MM. */
+    effectiveMonth: text('effective_month').notNull(),
+    period: text('period').notNull(),
+    amountMinor: integer('amount_minor'),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.categoryId, table.currency, table.effectiveMonth] })],
 );
 
 /**

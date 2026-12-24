@@ -26,11 +26,60 @@ the database is a whole number of cents. Negative means money left the account.
 Format only at the edge, with `formatMoney` in `apps/web/src/lib/money.ts`.
 
 **Account balances are derived**, never stored: `openingBalanceMinor` plus the
-sum of the account's transactions. Editing or deleting a transaction therefore
+sum of the account's postings. Editing or deleting a transaction therefore
 cannot desynchronise a balance.
 
 **Timestamps are ISO-8601 strings** so they round-trip identically through
 SQLite and Postgres.
+
+## Ledger
+
+The books are double entry. A `transactions` row is only a container; the money
+is in its `postings`, which always sum to zero. A posting with an `accountId` is
+a line on that account's statement and carries everything the bank said about it.
+One without is what the money was for: a category, or uncategorized when
+`categoryId` is null too. There are exactly two shapes:
+
+- one account posting and one or more category postings (more than one is a split)
+- two account postings and nothing else, which is a transfer
+
+`TransactionRepository` is the only writer and checks the sum inside every write.
+Everything above it sees the `Transaction` contract instead: one row per account
+posting, identified by the posting's id, with `splits` or `transfer` saying what
+balances it. Category postings have the opposite sign to the account's, and that
+is undone before they leave the repository.
+
+Banks report a transfer as two rows. A likely pair is **suggested, never paired
+automatically**: until the user confirms it, both halves count as ordinary income
+and spending. Pairing moves one account posting into the other's transaction, so
+each keeps its own id, date, dedupe key and statement balance, and unpairing is
+lossless apart from the categories. Both halves must be in the same currency.
+
+`postings.account_id` has no `ON DELETE` action on purpose. Deleting an account
+goes through the repository, which keeps the other half of its transfers.
+
+## Budgets
+
+A budget belongs to a category, in one currency, and restarts from nothing every
+1 January. The sums are in `budgets/schedule.ts` and `budgets/view.ts`, which
+are pure; nothing about a balance is stored.
+
+- **Monthly** adds its amount each month. What is left carries forward and an
+  overspend has to be earned back.
+- **Annual** is all available from January and is drawn down.
+
+`budget_assignments` holds changes, not months: each row is the budget from
+`effective_month` until the next row, and a null amount stops it. A change can
+apply to the whole year, from the month being viewed, or from next January.
+Changing a year that is already over pins the following January first, so the
+current year does not move.
+
+The page shows every expense in the month on exactly one line. A category with no
+budget goes into "Other". Categories have a `kind`: only `expense` ones can be
+budgeted, and `income` ones are what budgets are compared with. Uncategorized
+money counts as spending when it goes out and income when it comes in. The
+comparison with income spreads annual budgets over the year and only informs;
+nothing is blocked.
 
 ## CSV import
 
@@ -119,7 +168,8 @@ request lists, and `assistant/tools.ts` is the only list, so there is no shell o
 filesystem to switch off. Reads are broad; writes are narrow on purpose —
 categorize a transaction and create a category. There is deliberately no tool
 that creates or deletes a transaction, account or connection: those record what a
-bank did, and the assistant gets opinions about them rather than authorship. Its
+bank did, and the assistant gets opinions about them rather than authorship. It can read
+budgets and suggested transfers, but only the user sets or confirms them. Its
 writes to transactions are audited as `assistant`.
 
 A tool that cannot do what it was asked throws with an explanation. The SDK

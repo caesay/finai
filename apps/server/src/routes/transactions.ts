@@ -14,6 +14,10 @@ const querySchema = z.object({
     .enum(['true', 'false'])
     .transform((value) => value === 'true')
     .optional(),
+  possibleTransfers: z
+    .enum(['true', 'false'])
+    .transform((value) => value === 'true')
+    .optional(),
   from: z.string().optional(),
   to: z.string().optional(),
   sort: z.enum(['postedAt', 'amountMinor', 'description']).optional(),
@@ -26,6 +30,11 @@ const transactionInputSchema = z.object({
   description: z.string().trim().min(1).max(500),
   amountMinor: z.number().int(),
   categoryId: z.string().uuid().nullable().optional(),
+  splits: z
+    .array(z.object({ categoryId: z.string().uuid().nullable(), amountMinor: z.number().int() }))
+    .min(1)
+    .max(50)
+    .optional(),
   externalId: z.string().max(200).nullable().optional(),
   notes: z.string().max(2000).nullable().optional(),
 });
@@ -39,6 +48,7 @@ const importSchema = z.object({
 });
 
 const idParams = z.object({ id: z.string().uuid() });
+const otherSchema = z.object({ otherId: z.string().uuid() });
 
 export async function transactionRoutes(app: FastifyInstance): Promise<void> {
   app.get('/transactions', async (request) => {
@@ -122,6 +132,60 @@ export async function transactionRoutes(app: FastifyInstance): Promise<void> {
     return updated;
   });
 
+  /** Rows that could be the other half of a transfer, for pairing by hand. */
+  app.get('/transactions/:id/transfer-candidates', async (request) => {
+    const { id } = idParams.parse(request.params);
+    return app.repositories.transactions.transferCandidates(id);
+  });
+
+  app.post('/transactions/:id/transfer', async (request) => {
+    const { id } = idParams.parse(request.params);
+    const { otherId } = otherSchema.parse(request.body);
+
+    const paired = await app.repositories.transactions.pairTransfer(id, otherId);
+    await app.repositories.audit.record({
+      actor: 'user',
+      entity: 'transaction',
+      entityId: id,
+      action: 'update',
+      summary: `Paired "${paired.description}" as a transfer ${paired.amountMinor < 0 ? 'to' : 'from'} ${paired.transfer?.accountBank ?? ''} — ${paired.transfer?.accountName ?? ''}`,
+    });
+
+    return paired;
+  });
+
+  app.delete('/transactions/:id/transfer', async (request, reply) => {
+    const { id } = idParams.parse(request.params);
+
+    const separated = await app.repositories.transactions.unpairTransfer(id);
+    if (!separated) return notFound(reply, 'Transaction not found');
+
+    await app.repositories.audit.record({
+      actor: 'user',
+      entity: 'transaction',
+      entityId: id,
+      action: 'update',
+      summary: `Unpaired the transfer "${separated.description}"`,
+    });
+
+    return separated;
+  });
+
+  /** Stops suggesting that these two rows are one transfer. */
+  app.post('/transactions/:id/transfer/dismiss', async (request, reply) => {
+    const { id } = idParams.parse(request.params);
+    const { otherId } = otherSchema.parse(request.body);
+
+    const [row, other] = await Promise.all([
+      app.repositories.transactions.get(id),
+      app.repositories.transactions.get(otherId),
+    ]);
+    if (!row || !other) return notFound(reply, 'Transaction not found');
+
+    await app.repositories.transactions.dismissTransfer(id, otherId);
+    return reply.status(204).send();
+  });
+
   app.delete('/transactions/:id', async (request, reply) => {
     const { id } = idParams.parse(request.params);
     const existing = await app.repositories.transactions.get(id);
@@ -140,23 +204,31 @@ export async function transactionRoutes(app: FastifyInstance): Promise<void> {
   });
 }
 
+/** Names every category on a row, with amounts when there is more than one. */
+function describeCategories(transaction: Transaction): string | null {
+  if (transaction.splits.length < 2) return transaction.categoryName;
+  return transaction.splits
+    .map((split) => `${split.categoryName ?? 'uncategorized'} ${String(split.amountMinor)}`)
+    .join(', ');
+}
+
 function diff(
   before: Transaction,
   after: Transaction,
 ): { field: string; from: string | null; to: string | null }[] {
-  const fields: (keyof Transaction)[] = [
-    'description',
-    'amountMinor',
-    'postedAt',
-    'categoryName',
-    'notes',
-  ];
+  const fields: (keyof Transaction)[] = ['description', 'amountMinor', 'postedAt', 'notes'];
 
-  return fields
+  const changes = fields
     .filter((field) => before[field] !== after[field])
     .map((field) => ({
       field: String(field),
       from: before[field] === null ? null : String(before[field]),
       to: after[field] === null ? null : String(after[field]),
     }));
+
+  const from = describeCategories(before);
+  const to = describeCategories(after);
+  if (from !== to) changes.push({ field: 'category', from, to });
+
+  return changes;
 }

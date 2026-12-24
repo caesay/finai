@@ -1,4 +1,5 @@
 export * from './api.js';
+export * from './budgets.js';
 export * from './chat.js';
 export * from './connections.js';
 export * from './finance.js';

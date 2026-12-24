@@ -22,7 +22,7 @@ import type { ChatStore } from './store.js';
 const SYSTEM = [
   'You are the assistant inside finai, a personal finance tracker.',
   '',
-  "The user's accounts, transactions, categories and bank",
+  "The user's accounts, transactions, categories, budgets and bank",
   'connections are reachable only through your tools. If a tool for something',
   'does not exist, say so.',
   '',

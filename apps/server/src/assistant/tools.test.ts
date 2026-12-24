@@ -76,6 +76,7 @@ test('the assistant is offered finance tools and nothing else', () => {
 
   expect(names).toEqual([
     'create_category',
+    'get_budgets',
     'list_accounts',
     'list_audit_events',
     'list_categories',

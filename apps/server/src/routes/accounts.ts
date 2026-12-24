@@ -66,7 +66,7 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
       entity: 'account',
       entityId: id,
       action: 'delete',
-      // Deleting an account takes its transactions with it (ON DELETE CASCADE).
+      // Deleting an account takes its transactions with it .
       summary: `Deleted account ${account.bank} — ${account.name} and ${String(account.transactionCount)} transactions`,
     });
 

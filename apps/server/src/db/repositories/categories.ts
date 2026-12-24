@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 
-import type { Category, CategoryInput } from '@finai/shared';
+import type { Category, CategoryInput, CategoryKind } from '@finai/shared';
 import { asc, eq } from 'drizzle-orm';
 
 import type { Db } from '../client.js';
 import { categories } from '../schema.js';
 
 /** Categories the app seeds on an empty database; all of them are editable. */
-const SEED_CATEGORIES: { name: string; color: string }[] = [
+const SEED_CATEGORIES: { name: string; color: string; kind?: CategoryKind }[] = [
   { name: 'Groceries', color: '#4ade80' },
   { name: 'Eating out', color: '#fbbf24' },
   { name: 'Transport', color: '#60a5fa' },
@@ -17,9 +17,8 @@ const SEED_CATEGORIES: { name: string; color: string }[] = [
   { name: 'Health', color: '#34d399' },
   { name: 'Entertainment', color: '#fb923c' },
   { name: 'Travel', color: '#38bdf8' },
-  { name: 'Income', color: '#a3e635' },
+  { name: 'Income', color: '#a3e635', kind: 'income' },
   { name: 'Savings & investments', color: '#c084fc' },
-  { name: 'Transfers', color: '#94a3b8' },
   { name: 'Fees & charges', color: '#f87171' },
 ];
 
@@ -27,20 +26,22 @@ export class CategoryRepository {
   constructor(private readonly db: Db) {}
 
   async list(): Promise<Category[]> {
-    return this.db.select().from(categories).orderBy(asc(categories.name));
+    const rows = await this.db.select().from(categories).orderBy(asc(categories.name));
+    return rows.map(toCategory);
   }
 
   async get(id: string): Promise<Category | null> {
     const rows = await this.db.select().from(categories).where(eq(categories.id, id)).limit(1);
-    return rows[0] ?? null;
+    return rows[0] ? toCategory(rows[0]) : null;
   }
 
   async create(input: CategoryInput): Promise<Category> {
     const now = new Date().toISOString();
-    const row = {
+    const row: Category = {
       id: randomUUID(),
       name: input.name.trim(),
       color: input.color ?? '#6b7280',
+      kind: input.kind ?? 'expense',
       createdAt: now,
       updatedAt: now,
     };
@@ -58,6 +59,7 @@ export class CategoryRepository {
       .set({
         name: input.name?.trim() ?? existing.name,
         color: input.color ?? existing.color,
+        kind: input.kind ?? existing.kind,
         updatedAt: new Date().toISOString(),
       })
       .where(eq(categories.id, id));
@@ -69,8 +71,9 @@ export class CategoryRepository {
     const existing = await this.get(id);
     if (!existing) return false;
 
-    // Transactions reference categories with ON DELETE SET NULL, so removing a
+    // Postings reference categories with ON DELETE SET NULL, so removing a
     // category leaves its transactions uncategorized rather than deleting them.
+    // Its budget does go with it.
     await this.db.delete(categories).where(eq(categories.id, id));
     return true;
   }
@@ -86,6 +89,7 @@ export class CategoryRepository {
         id: randomUUID(),
         name: category.name,
         color: category.color,
+        kind: category.kind ?? 'expense',
         createdAt: now,
         updatedAt: now,
       })),
@@ -93,4 +97,8 @@ export class CategoryRepository {
 
     return SEED_CATEGORIES.length;
   }
+}
+
+function toCategory(row: typeof categories.$inferSelect): Category {
+  return { ...row, kind: row.kind === 'income' ? 'income' : 'expense' };
 }

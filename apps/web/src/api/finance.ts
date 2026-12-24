@@ -10,6 +10,7 @@ import type {
   TransactionInput,
   TransactionPage,
   TransactionQuery,
+  TransferLeg,
 } from '@finai/shared';
 
 import { apiFetch } from './client.js';
@@ -65,6 +66,26 @@ export const updateTransaction = (
 
 export const deleteTransaction = (id: string): Promise<void> =>
   apiFetch<void>(`/transactions/${id}`, { method: 'DELETE' });
+
+/* ---------- transfers ---------- */
+
+export const listTransferCandidates = (id: string): Promise<TransferLeg[]> =>
+  apiFetch<TransferLeg[]>(`/transactions/${id}/transfer-candidates`);
+
+export const pairTransfer = (id: string, otherId: string): Promise<Transaction> =>
+  apiFetch<Transaction>(`/transactions/${id}/transfer`, {
+    method: 'POST',
+    body: JSON.stringify({ otherId }),
+  });
+
+export const unpairTransfer = (id: string): Promise<Transaction> =>
+  apiFetch<Transaction>(`/transactions/${id}/transfer`, { method: 'DELETE' });
+
+export const dismissTransfer = (id: string, otherId: string): Promise<void> =>
+  apiFetch<void>(`/transactions/${id}/transfer/dismiss`, {
+    method: 'POST',
+    body: JSON.stringify({ otherId }),
+  });
 
 /* ---------- audit ---------- */
 

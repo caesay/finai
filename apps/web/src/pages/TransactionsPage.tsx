@@ -5,15 +5,19 @@ import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
 import {
+  dismissTransfer,
   listAccounts,
   listCategories,
   listTransactions,
+  pairTransfer,
   updateTransaction,
 } from '../api/finance.js';
 import { useChatController } from '../chat/ChatContext.js';
 import { ImportDialog } from '../components/ImportDialog.js';
 import { PageHeader } from '../components/Shell.js';
 import { LoadingLine, Spinner } from '../components/Spinner.js';
+import { SplitDialog } from '../components/SplitDialog.js';
+import { TransferDialog } from '../components/TransferDialog.js';
 import { CheckIcon, CloseIcon, EditIcon, SparkleIcon } from '../components/icons.js';
 import { formatDate, formatMoney } from '../lib/money.js';
 
@@ -34,6 +38,10 @@ export function TransactionsPage() {
 
   const [searchDraft, setSearchDraft] = useState(query.search ?? '');
   const [isImporting, setImporting] = useState(false);
+  const [dialog, setDialog] = useState<{
+    kind: 'split' | 'transfer';
+    transaction: Transaction;
+  } | null>(null);
 
   // Debounce typing so each keystroke does not hit the API.
   useEffect(() => {
@@ -64,6 +72,11 @@ export function TransactionsPage() {
     queryFn: () => listTransactions(query),
   });
 
+  const possibleTransfers = useQuery({
+    queryKey: ['transactions', { possibleTransfers: true, pageSize: 1 }],
+    queryFn: () => listTransactions({ possibleTransfers: true, pageSize: 1 }),
+  });
+
   const chat = useChatController();
   const queryClient = useQueryClient();
   const recategorize = useMutation({
@@ -73,6 +86,15 @@ export function TransactionsPage() {
       await queryClient.invalidateQueries({ queryKey: ['transactions'] });
       await queryClient.invalidateQueries({ queryKey: ['audit'] });
     },
+  });
+
+  /** Answers a suggested transfer: yes pairs the two rows, no stops suggesting it. */
+  const answerSuggestion = useMutation({
+    mutationFn: async ({ id, otherId, accept }: SuggestionAnswer) => {
+      if (accept) await pairTransfer(id, otherId);
+      else await dismissTransfer(id, otherId);
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['transactions'] }),
   });
 
   const columns = useMemo(
@@ -126,6 +148,15 @@ export function TransactionsPage() {
                 recategorize.mutate({ id: context.row.original.id, categoryId })
               }
               onAsk={() => chat.ask(categorizationPrompt(context.row.original))}
+              onSplit={() => setDialog({ kind: 'split', transaction: context.row.original })}
+              onTransfer={() => setDialog({ kind: 'transfer', transaction: context.row.original })}
+              isAnswering={
+                answerSuggestion.isPending &&
+                answerSuggestion.variables.id === context.row.original.id
+              }
+              onAnswer={(otherId, accept) =>
+                answerSuggestion.mutate({ id: context.row.original.id, otherId, accept })
+              }
             />
           ),
         }),
@@ -140,7 +171,7 @@ export function TransactionsPage() {
           ),
         }),
       ]),
-    [categories.data, recategorize, chat],
+    [categories.data, recategorize, answerSuggestion, chat],
   );
 
   const table = useTable({
@@ -182,6 +213,36 @@ export function TransactionsPage() {
         />
       )}
 
+      {dialog?.kind === 'split' && (
+        <SplitDialog
+          transaction={dialog.transaction}
+          categories={categories.data ?? []}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === 'transfer' && (
+        <TransferDialog transaction={dialog.transaction} onClose={() => setDialog(null)} />
+      )}
+
+      {(possibleTransfers.data?.total ?? 0) > 0 && !query.possibleTransfers && (
+        <div className="notice">
+          <span>
+            {possibleTransfers.data?.total} transactions look like transfers between your accounts.
+            Until you confirm them they count as income and spending.
+          </span>
+          <button
+            type="button"
+            className="button"
+            onClick={() => {
+              setSearchDraft('');
+              setSearchParams({ possibleTransfers: 'true' }, { replace: true });
+            }}
+          >
+            review
+          </button>
+        </div>
+      )}
+
       <div className="filters">
         <input
           className="filters__search"
@@ -203,18 +264,27 @@ export function TransactionsPage() {
         </select>
 
         <select
-          value={query.uncategorized ? 'uncategorized' : (query.categoryId ?? '')}
+          value={
+            query.possibleTransfers
+              ? 'possible-transfers'
+              : query.uncategorized
+                ? 'uncategorized'
+                : (query.categoryId ?? '')
+          }
           onChange={(event) => {
             const value = event.target.value;
             updateParams({
-              categoryId: value === 'uncategorized' ? null : value,
+              categoryId:
+                value === 'uncategorized' || value === 'possible-transfers' ? null : value,
               uncategorized: value === 'uncategorized' ? 'true' : null,
+              possibleTransfers: value === 'possible-transfers' ? 'true' : null,
               page: '1',
             });
           }}
         >
           <option value="">All categories</option>
           <option value="uncategorized">Uncategorized</option>
+          <option value="possible-transfers">Possible transfers</option>
           {(categories.data ?? []).map((category) => (
             <option key={category.id} value={category.id}>
               {category.name}
@@ -256,6 +326,7 @@ export function TransactionsPage() {
 
       {transactions.isError && <p className="error">{transactions.error.message}</p>}
       {recategorize.isError && <p className="error">{recategorize.error.message}</p>}
+      {answerSuggestion.isError && <p className="error">{answerSuggestion.error.message}</p>}
 
       <div className="table-wrap">
         <table className="table">
@@ -384,10 +455,21 @@ export function TransactionsPage() {
   );
 }
 
+/** Picker entries that open a dialog instead of choosing a category. */
+const SPLIT = '__split';
+const TRANSFER = '__transfer';
+
+interface SuggestionAnswer {
+  id: string;
+  otherId: string;
+  accept: boolean;
+}
+
 /**
  * Category shows as plain text until you act on it: the pen swaps in a picker
  * with confirm and cancel, the sparkle hands the transaction to the assistant
- * to categorize it and everything like it.
+ * to categorize it and everything like it. The picker also leads to splitting the
+ * transaction or pairing it as a transfer, since both replace its category.
  */
 function CategoryCell({
   transaction,
@@ -395,15 +477,64 @@ function CategoryCell({
   isSaving,
   onChange,
   onAsk,
+  onSplit,
+  onTransfer,
+  isAnswering,
+  onAnswer,
 }: {
   transaction: Transaction;
   categories: Category[];
   isSaving: boolean;
   onChange: (categoryId: string | null) => void;
   onAsk: () => void;
+  onSplit: () => void;
+  onTransfer: () => void;
+  isAnswering: boolean;
+  onAnswer: (otherId: string, accept: boolean) => void;
 }) {
   const [isEditing, setEditing] = useState(false);
   const [draft, setDraft] = useState(transaction.categoryId ?? '');
+
+  const { transfer, splits, suggestedTransfer } = transaction;
+
+  if (transfer) {
+    return (
+      <div className="category-cell">
+        <span className="category-chip dim">
+          {transaction.amountMinor < 0 ? 'to' : 'from'} {transfer.accountBank} ·{' '}
+          {transfer.accountName}
+        </span>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Change transfer"
+          onClick={onTransfer}
+        >
+          <EditIcon size={14} />
+        </button>
+      </div>
+    );
+  }
+
+  if (splits.length > 1) {
+    return (
+      <div className="category-cell">
+        <div className="cell-stack">
+          {splits.map((split, index) => (
+            <span key={index} style={{ color: split.categoryColor ?? undefined }}>
+              {split.categoryName ?? 'uncategorized'}{' '}
+              <span className="mono dim cell-note">
+                {formatMoney(split.amountMinor, transaction.currency)}
+              </span>
+            </span>
+          ))}
+        </div>
+        <button type="button" className="icon-button" aria-label="Change split" onClick={onSplit}>
+          <EditIcon size={14} />
+        </button>
+      </div>
+    );
+  }
 
   if (isEditing) {
     return (
@@ -412,8 +543,19 @@ function CategoryCell({
           className="cell-select"
           value={draft}
           autoFocus
-          onChange={(event) => setDraft(event.target.value)}
+          onChange={(event) => {
+            const { value } = event.target;
+            if (value !== SPLIT && value !== TRANSFER) {
+              setDraft(value);
+              return;
+            }
+            setEditing(false);
+            if (value === SPLIT) onSplit();
+            else onTransfer();
+          }}
         >
+          <option value={SPLIT}>split between categories…</option>
+          <option value={TRANSFER}>transfer between accounts…</option>
           <option value="">uncategorized</option>
           {categories.map((category) => (
             <option key={category.id} value={category.id}>
@@ -449,7 +591,7 @@ function CategoryCell({
     );
   }
 
-  return (
+  const category = (
     <div className="category-cell">
       <span
         className={transaction.categoryName ? 'category-chip' : 'dim'}
@@ -488,6 +630,44 @@ function CategoryCell({
       </button>
     </div>
   );
+
+  if (!suggestedTransfer) return category;
+
+  return (
+    <div className="cell-stack">
+      {category}
+      <div className="category-cell suggestion">
+        <span className="cell-note">
+          transfer {transaction.amountMinor < 0 ? 'to' : 'from'} {suggestedTransfer.accountBank} ·{' '}
+          {suggestedTransfer.accountName}, {formatDate(suggestedTransfer.postedAt)}?
+        </span>
+        {isAnswering ? (
+          <Spinner label="Saving your answer" />
+        ) : (
+          <>
+            <button
+              type="button"
+              className="icon-button icon-button--confirm icon-button--shown"
+              aria-label="Yes, this is a transfer"
+              title="Yes, this is a transfer"
+              onClick={() => onAnswer(suggestedTransfer.id, true)}
+            >
+              <CheckIcon size={14} />
+            </button>
+            <button
+              type="button"
+              className="icon-button icon-button--shown"
+              aria-label="No, these are separate"
+              title="No, these are separate"
+              onClick={() => onAnswer(suggestedTransfer.id, false)}
+            >
+              <CloseIcon size={14} />
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
 }
 
 /**
@@ -522,6 +702,7 @@ function queryFromParams(params: URLSearchParams): TransactionQuery {
   if (categoryId) query.categoryId = categoryId;
 
   if (params.get('uncategorized') === 'true') query.uncategorized = true;
+  if (params.get('possibleTransfers') === 'true') query.possibleTransfers = true;
 
   const from = params.get('from');
   if (from) query.from = from;

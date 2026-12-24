@@ -498,6 +498,18 @@ textarea:focus-visible {
   gap: 0.875rem;
 }
 
+.modal__panel--narrow {
+  width: min(36rem, 100%);
+}
+
+.modal__body p {
+  margin: 0;
+}
+
+.dialog-subject {
+  font-size: 0.9375rem;
+}
+
 .dropzone {
   position: relative;
   display: flex;
@@ -690,6 +702,7 @@ textarea:focus-visible {
 }
 
 tr:hover .icon-button,
+.icon-button--shown,
 .icon-button:focus-visible {
   opacity: 1;
 }
@@ -733,6 +746,154 @@ tr:hover .icon-button,
   display: flex;
   align-items: center;
   gap: 0.5rem;
+}
+
+/* ---------- notice ---------- */
+
+.notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius);
+  background: var(--accent-wash);
+  font-size: 0.875rem;
+}
+
+.suggestion {
+  color: var(--accent);
+}
+
+/* ---------- splits ---------- */
+
+.split-line {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.split-line select {
+  flex: 1;
+  min-width: 0;
+}
+
+.split-line__amount {
+  width: 8rem;
+  text-align: right;
+}
+
+/* ---------- budgets ---------- */
+
+.month-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.table .th--number,
+.table .td--number {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.budget-table td {
+  vertical-align: middle;
+}
+
+.budget-table .budget-table__group th {
+  padding-top: 1rem;
+  border-bottom: none;
+  color: var(--fg-dim);
+}
+
+.budget-table .budget-table__nested {
+  padding-left: 2rem;
+}
+
+.budget-table__meter {
+  width: 20%;
+  min-width: 7rem;
+}
+
+.budget-table tfoot td {
+  border-top: 1px solid var(--line-strong);
+  font-weight: 600;
+}
+
+.budget-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: inherit;
+  text-decoration: none;
+}
+
+.budget-link:hover {
+  color: var(--accent);
+}
+
+.disclosure {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.disclosure:disabled {
+  cursor: default;
+}
+
+.disclosure:hover:not(:disabled) {
+  color: var(--accent);
+}
+
+.disclosure__mark {
+  width: 0.875rem;
+  text-align: center;
+  color: var(--fg-faint);
+}
+
+.meter {
+  height: 4px;
+  border-radius: var(--radius);
+  background: var(--line-strong);
+  overflow: hidden;
+}
+
+.meter__fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.meter--over .meter__fill {
+  background: var(--danger);
+}
+
+.budget-form {
+  flex-basis: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+/* Both hints are about the same length; holding two lines stops the buttons
+   jumping when the period changes. */
+.budget-form__hint {
+  min-height: 2.5rem;
+}
+
+.card__error {
+  flex-basis: 100%;
 }
 
 /* ---------- status dot ---------- */

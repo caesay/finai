@@ -45,11 +45,15 @@ export interface AccountInput {
   openingBalanceMinor?: number;
 }
 
+/** Whether a category's transactions are spending or earnings. */
+export type CategoryKind = 'expense' | 'income';
+
 export interface Category {
   id: string;
   name: string;
   /** Hex colour used for the category chip. */
   color: string;
+  kind: CategoryKind;
   createdAt: string;
   updatedAt: string;
 }
@@ -57,6 +61,7 @@ export interface Category {
 export interface CategoryInput {
   name: string;
   color?: string;
+  kind?: CategoryKind;
 }
 
 /**
@@ -66,6 +71,37 @@ export interface CategoryInput {
  */
 export type TransactionKind = 'normal' | 'adjustment';
 
+/** The share of a transaction that belongs to one category. */
+export interface TransactionSplit {
+  categoryId: string | null;
+  categoryName: string | null;
+  categoryColor: string | null;
+  /** Signed like the transaction, so negative is money spent. */
+  amountMinor: number;
+}
+
+export interface TransactionSplitInput {
+  categoryId: string | null;
+  amountMinor: number;
+}
+
+/** The other side of a transfer, or a row that could be one. */
+export interface TransferLeg {
+  id: string;
+  accountId: string;
+  accountName: string;
+  accountBank: string;
+  postedAt: string;
+  description: string;
+}
+
+/**
+ * One line of an account's statement.
+ *
+ * Underneath, this is a posting in a double-entry transaction. What balances it
+ * is either one or more categories (`splits`) or another account (`transfer`),
+ * never both.
+ */
 export interface Transaction {
   id: string;
   accountId: string;
@@ -77,9 +113,15 @@ export interface Transaction {
   description: string;
   amountMinor: number;
   currency: string;
+  /** The category, when there is exactly one. null for a split or a transfer. */
   categoryId: string | null;
   categoryName: string | null;
   categoryColor: string | null;
+  /** Adds up to the amount. Empty for a transfer. */
+  splits: TransactionSplit[];
+  transfer: TransferLeg | null;
+  /** A row in another account that looks like the other half of a transfer. */
+  suggestedTransfer: TransferLeg | null;
   /** Identifier from the source system, used to skip duplicates on import. */
   externalId: string | null;
   notes: string | null;
@@ -99,6 +141,8 @@ export interface TransactionInput {
   description: string;
   amountMinor: number;
   categoryId?: string | null;
+  /** Divides the amount between categories. Takes precedence over categoryId. */
+  splits?: TransactionSplitInput[];
   externalId?: string | null;
   notes?: string | null;
   statementBalanceMinor?: number | null;
@@ -116,6 +160,8 @@ export interface TransactionQuery {
   categoryId?: string;
   /** When true, only transactions with no category. */
   uncategorized?: boolean;
+  /** When true, only rows that look like half of a transfer. */
+  possibleTransfers?: boolean;
   /** Inclusive ISO date bounds. */
   from?: string;
   to?: string;
@@ -131,7 +177,13 @@ export interface Page<T> {
   totalPages: number;
 }
 
-/** Totals for the rows matching a transaction query, ignoring pagination. */
+/**
+ * Totals for the rows matching a transaction query, ignoring pagination.
+ *
+ * Transfers are left out unless the query is for one account, since moving money
+ * between accounts is neither income nor spending. With a category filter, only
+ * that category's share of a split counts.
+ */
 export interface TransactionTotals {
   inMinor: number;
   outMinor: number;
@@ -146,7 +198,7 @@ export interface TransactionPage extends Page<Transaction> {
 
 export type AuditActor = 'user' | 'assistant' | 'system';
 
-export type AuditEntity = 'transaction' | 'account' | 'category';
+export type AuditEntity = 'transaction' | 'account' | 'category' | 'budget';
 
 export interface AuditChange {
   field: string;
