@@ -382,3 +382,37 @@ test('pending rows without an id are left out, since nothing could dedupe them',
   const result = await sync(connection.id);
   expect(result.imported).toBe(0);
 });
+
+test('synced transactions go through the rules and are queued for review once', async () => {
+  const connection = await connect();
+  await link(connection.id, [
+    {
+      remoteId: '101',
+      action: 'create',
+      newAccount: { bank: 'Monzo', name: 'Current', type: 'checking', currency: 'GBP' },
+    },
+  ]);
+  const [category] = await app.repositories.categories.list();
+  await app.repositories.rules.create({
+    name: 'First',
+    pattern: 'payment t1',
+    note: null,
+    direction: null,
+    accountId: null,
+    categoryId: category?.id ?? '',
+  });
+
+  provider.transactions = [transaction('t1', '2026-08-01', -500)];
+  await sync(connection.id);
+  await app.reviewer.idle();
+
+  const page = await app.repositories.transactions.list();
+  expect(page.items[0]?.rule?.name).toBe('First');
+  expect(await app.repositories.reviewQueue.count()).toBe(1);
+
+  // The day at the boundary comes back on every sync; only the new row is queued.
+  provider.transactions.push(transaction('t2', '2026-08-01', -700));
+  await sync(connection.id);
+  await app.reviewer.idle();
+  expect(await app.repositories.reviewQueue.count()).toBe(2);
+});
