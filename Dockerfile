@@ -7,7 +7,9 @@ COPY package.json package-lock.json ./
 COPY packages/shared/package.json packages/shared/
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
-RUN npm ci
+# better-sqlite3 ships a prebuilt Linux binary, but npm would still try to compile
+# it, and this image has no compiler. Nothing else here needs an install script.
+RUN npm ci --ignore-scripts
 
 # ---------- build ----------
 FROM deps AS build
@@ -15,7 +17,7 @@ WORKDIR /app
 COPY tsconfig.base.json ./
 COPY packages packages
 COPY apps apps
-RUN npm run build && npm prune --omit=dev
+RUN npm run build && npm prune --omit=dev --ignore-scripts
 
 # ---------- runtime ----------
 FROM node:24-bookworm-slim AS runtime
