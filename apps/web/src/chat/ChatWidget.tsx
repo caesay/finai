@@ -108,7 +108,7 @@ function Transcript({
       {!isLoading && messages.length === 0 && (
         <p className="chat__hint">
           Ask about your finances, or tell the assistant what it got wrong. It can change
-          categories, transfers and rules, and remembers why.
+          categories, transfers, rules and budgets, and remembers why.
         </p>
       )}
 

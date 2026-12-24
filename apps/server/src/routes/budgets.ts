@@ -1,7 +1,7 @@
-import type { BudgetAmount, BudgetAssignmentInput } from '@finai/shared';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 
+import { assignBudget } from '../budgets/assign.js';
 import { badRequest, notFound } from '../lib/errors.js';
 
 const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Expected a month like 2026-08');
@@ -39,31 +39,8 @@ export async function budgetRoutes(app: FastifyInstance): Promise<void> {
 
     const category = await app.repositories.categories.get(categoryId);
     if (!category) return notFound(reply, 'Category not found');
-    if (category.kind === 'income') {
-      return badRequest(reply, `${category.name} is an income category, so it cannot be budgeted`);
-    }
 
-    await app.repositories.budgets.assign(categoryId, input);
-    await app.repositories.audit.record({
-      actor: 'user',
-      entity: 'budget',
-      entityId: categoryId,
-      action: input.amount === null ? 'delete' : 'update',
-      summary: `${describeChange(category.name, input.amount, input.currency)} ${describeScope(input)}`,
-    });
-
+    await assignBudget(app.repositories, categoryId, input, 'user');
     return app.repositories.budgets.month(input.month, input.currency);
   });
-}
-
-function describeChange(name: string, amount: BudgetAmount | null, currency: string): string {
-  if (amount === null) return `Stopped the ${name} budget`;
-  const figure = (amount.amountMinor / 100).toFixed(2);
-  return `Set the ${name} budget to ${figure} ${currency} ${amount.period === 'monthly' ? 'a month' : 'a year'}`;
-}
-
-function describeScope({ scope, month }: BudgetAssignmentInput): string {
-  const year = Number(month.slice(0, 4));
-  if (scope === 'year') return `for the whole of ${String(year)}`;
-  return scope === 'month' ? `from ${month}` : `from January ${String(year + 1)}`;
 }

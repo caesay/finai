@@ -1,6 +1,7 @@
 import type {
   AuditChange,
   AuditEntity,
+  BudgetAssignmentInput,
   Category,
   CategoryKind,
   DecisionKind,
@@ -10,6 +11,7 @@ import type {
   TransactionSplitInput,
 } from '@finai/shared';
 
+import { assignBudget } from '../budgets/assign.js';
 import type { DecisionEffect, DecisionInput, Resolution } from '../db/repositories/decisions.js';
 import type { Repositories } from '../db/repositories/index.js';
 import { isAutomatic, toRuleInput } from '../db/repositories/rules.js';
@@ -332,7 +334,9 @@ export class AssistantActions {
       );
     }
     if (await this.repositories.budgets.hasBudget(id)) {
-      throw new Error(`${category.name} has a budget, which only the user can remove.`);
+      throw new Error(
+        `${category.name} has a budget, now or in the past, that would be lost with it. Only the user can delete it, on the Categories page.`,
+      );
     }
 
     await this.repositories.categories.delete(id);
@@ -342,6 +346,15 @@ export class AssistantActions {
       entityId: id,
       action: 'delete',
     });
+  }
+
+  /**
+   * Chat only. Budgets are the user's plans rather than the assistant's opinion,
+   * so a review neither sees nor sets them.
+   */
+  async assignBudget(categoryId: string, input: BudgetAssignmentInput): Promise<void> {
+    if (this.scope.source === 'review') throw new Error('Only the user can set a budget.');
+    await assignBudget(this.repositories, categoryId, input, 'assistant');
   }
 
   /* ---------- helpers ---------- */

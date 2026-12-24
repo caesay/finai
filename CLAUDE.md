@@ -62,7 +62,8 @@ goes through the repository, which keeps the other half of its transfers.
 
 A budget belongs to a category, in one currency, and restarts from nothing every
 1 January. The sums are in `budgets/schedule.ts` and `budgets/view.ts`, which
-are pure; nothing about a balance is stored.
+are pure; nothing about a balance is stored. The page and the chat both change one
+through `budgets/assign.ts`.
 
 - **Monthly** adds its amount each month. What is left carries forward and an
   overspend has to be earned back.
@@ -210,7 +211,8 @@ request lists, and `assistant/tools.ts` is the only list, so there is no shell o
 filesystem to switch off. It decides what transactions were for: categories, rules
 and transfers. There is deliberately no tool that creates or deletes a transaction,
 account or connection: those record what a bank did, and the assistant gets opinions
-about them rather than authorship. It can read budgets, but only the user sets them.
+about them rather than authorship. Budgets are the user's plans, so only the chat
+can set them, never a review.
 
 The same tools serve two scopes. A review gets the few it needs and has to give a
 confidence. The chat gets all of them, because the user is directing it and has to

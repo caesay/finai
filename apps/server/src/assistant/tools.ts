@@ -24,7 +24,8 @@ const EXAMPLES_PER_CATEGORY = 8;
  *
  * It decides what transactions were for: categories, rules and which rows are
  * transfers. All of that goes through AssistantActions. It cannot create, edit or delete a transaction, an
- * account or a connection, because those are records of what a bank did.
+ * account or a connection, because those are records of what a bank did. Budgets
+ * are the user's plans, so only the chat can set them.
  *
  * Reviewing an import it is on its own, so it can only change that batch, and
  * has to say how sure it is of each change. In chat the user is directing it, so
@@ -299,7 +300,7 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
       },
     },
     async ({ items }) =>
-      eachOf(items, async ({ transactionId, categoryId, confidence, reason }) => {
+      eachOf(named(items), async ({ transactionId, categoryId, confidence, reason }) => {
         const { changed } = await actions.categorize(transactionId, categoryId, {
           confidence,
           reason,
@@ -322,7 +323,7 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
       inputSchema: { pairs: z.array(z.object(pair)).min(1).max(MAX_PAGE_SIZE) },
     },
     async ({ pairs }) =>
-      eachOf(pairs, async ({ transactionId, otherId, confidence, reason }) => {
+      eachOf(named(pairs), async ({ transactionId, otherId, confidence, reason }) => {
         await actions.pairTransfer(transactionId, otherId, { confidence, reason });
         return 'changed';
       }),
@@ -336,7 +337,7 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
       inputSchema: { pairs: z.array(z.object(pair)).min(1).max(MAX_PAGE_SIZE) },
     },
     async ({ pairs }) =>
-      eachOf(pairs, async ({ transactionId, otherId, confidence, reason }) => {
+      eachOf(named(pairs), async ({ transactionId, otherId, confidence, reason }) => {
         await actions.keepSeparate(transactionId, otherId, { confidence, reason });
         return 'changed';
       }),
@@ -513,8 +514,8 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
     },
     async ({ decisionIds }) =>
       eachOf(
-        decisionIds.map((transactionId) => ({ transactionId })),
-        async ({ transactionId: id }) => {
+        decisionIds.map((id) => ({ id })),
+        async ({ id }) => {
           if (!(await undoDecision(repositories, id, 'assistant'))) {
             throw new Error(`No decision with id ${id}`);
           }
@@ -556,7 +557,7 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
     'get_budgets',
     {
       description:
-        'Budgets for one month, and all spending in it. Budgets restart every January: monthly ones add their amount each month and carry the difference forward, annual ones have the full amount from the start. `availableMinor` is what is left and is negative when over budget. `other` is spending no budget covers. In these figures spending is positive. Only the user can change a budget.',
+        'Budgets for one month, and all spending in it. Budgets restart every January: monthly ones add their amount each month and carry the difference forward, annual ones have the full amount from the start. `availableMinor` is what is left and is negative when over budget. `other` is spending no budget covers. In these figures spending is positive. `settings` lists every budget there is, with any change already scheduled as `next`.',
       inputSchema: {
         month: z
           .string()
@@ -570,6 +571,123 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
       },
     },
     async ({ month, currency }) => repositories.budgets.month(month, currency?.toUpperCase()),
+  );
+
+  const budgetTiming = {
+    month: z
+      .string()
+      .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
+      .describe('The month the change is made from, normally the current one, e.g. "2026-08".'),
+    scope: z
+      .enum(['year', 'month', 'next-year'])
+      .describe(
+        '"year" applies to the whole calendar year of that month, as if it had been so since January, which changes how much has built up to date. "month" applies from that month on and leaves earlier months alone. "next-year" starts the following January. Use "year" for a new budget and "month" for a change of mind, unless the user says otherwise.',
+      ),
+    currency: z
+      .string()
+      .length(3)
+      .optional()
+      .describe('Defaults to the one most accounts are held in.'),
+  };
+
+  /** Shows the outcome rather than echoing the request, since scheduled changes can remain. */
+  const budgetsNow = async (month: string, currency: string, categoryIds: string[]) => {
+    const { settings, lines } = await repositories.budgets.month(month, currency);
+    return {
+      month,
+      currency,
+      budgets: categoryIds.map((id) => {
+        const setting = settings.find((item) => item.categoryId === id);
+        const line = lines.find((item) => item.categoryId === id);
+        return {
+          categoryId: id,
+          current: setting?.current ?? null,
+          next: setting?.next ?? null,
+          ...(line ? { availableMinor: line.availableMinor } : {}),
+        };
+      }),
+    };
+  };
+
+  /** A budget in a currency no account uses would be saved and never seen. */
+  const budgetCurrency = async (month: string, asked: string | undefined): Promise<string> => {
+    const { currency, currencies } = await repositories.budgets.month(month);
+    const wanted = asked?.toUpperCase() ?? currency;
+    if (currencies.length > 0 && !currencies.includes(wanted)) {
+      throw new Error(`No account is held in ${wanted}, only in ${currencies.join(', ')}.`);
+    }
+    return wanted;
+  };
+
+  register(
+    'set_budgets',
+    {
+      description:
+        'Creates budgets or changes existing ones, for one or more spending categories. A monthly budget adds its amount each month and carries the difference forward; an annual one is all available from January and suits costs that come a few times a year. If the user leaves the amounts to you, base them on past spending from get_budgets and say how you got there.',
+      inputSchema: {
+        budgets: z
+          .array(
+            z.object({
+              categoryId: z.string().uuid(),
+              period: z.enum(['monthly', 'annual']),
+              amountMinor: z
+                .number()
+                .int()
+                .positive()
+                .describe('Per month or per year, depending on the period, in minor units.'),
+            }),
+          )
+          .min(1)
+          .max(100),
+        ...budgetTiming,
+      },
+    },
+    async ({ budgets, month, scope: applies, currency: asked }) => {
+      const currency = await budgetCurrency(month, asked);
+      const result = await eachOf(
+        budgets.map((budget) => ({ ...budget, id: budget.categoryId })),
+        async ({ categoryId, period, amountMinor }) => {
+          await actions.assignBudget(categoryId, {
+            currency,
+            month,
+            scope: applies,
+            amount: { period, amountMinor },
+          });
+          return 'changed';
+        },
+      );
+      return {
+        ...result,
+        ...(await budgetsNow(
+          month,
+          currency,
+          budgets.map((budget) => budget.categoryId),
+        )),
+      };
+    },
+  );
+
+  register(
+    'delete_budgets',
+    {
+      description:
+        'Removes the budgets of one or more categories. Their transactions stay, and their spending counts under "Other" from then on. With scope "year" it is as if there had been no budget this year; with "month" it stops from that month and what came before is kept. Past years are not touched. A change already scheduled for a later year stays; `next` in the result shows it.',
+      inputSchema: {
+        categoryIds: z.array(z.string().uuid()).min(1).max(100),
+        ...budgetTiming,
+      },
+    },
+    async ({ categoryIds, month, scope: applies, currency: asked }) => {
+      const currency = await budgetCurrency(month, asked);
+      const result = await eachOf(
+        categoryIds.map((id) => ({ id })),
+        async ({ id }) => {
+          await actions.assignBudget(id, { currency, month, scope: applies, amount: null });
+          return 'changed';
+        },
+      );
+      return { ...result, ...(await budgetsNow(month, currency, categoryIds)) };
+    },
   );
 
   register(
@@ -615,7 +733,7 @@ const hexColor = z
  * Runs a list of changes one by one. One that fails is reported beside the ones
  * that worked, so the model does not have to repeat the whole list.
  */
-async function eachOf<Item extends { transactionId: string }>(
+async function eachOf<Item extends { id: string }>(
   items: Item[],
   run: (item: Item) => Promise<'changed' | 'alreadyRight'>,
 ): Promise<{ changed: number; alreadyRight?: number; failed?: { id: string; error: string }[] }> {
@@ -629,7 +747,7 @@ async function eachOf<Item extends { transactionId: string }>(
       else alreadyRight += 1;
     } catch (error) {
       failed.push({
-        id: item.transactionId,
+        id: item.id,
         error: error instanceof Error ? error.message : String(error),
       });
     }
@@ -643,6 +761,11 @@ async function eachOf<Item extends { transactionId: string }>(
     ...(alreadyRight > 0 ? { alreadyRight } : {}),
     ...(failed.length > 0 ? { failed } : {}),
   };
+}
+
+/** Reports a failure against the transaction it was about. */
+function named<Item extends { transactionId: string }>(items: Item[]): (Item & { id: string })[] {
+  return items.map((item) => ({ ...item, id: item.transactionId }));
 }
 
 function outcome({ rule, changed }: Awaited<ReturnType<AssistantActions['createRule']>>): {

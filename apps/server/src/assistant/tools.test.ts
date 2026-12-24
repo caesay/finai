@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { Account, Category, Transaction } from '@finai/shared';
+import type { Account, BudgetAmount, BudgetMonth, Category, Transaction } from '@finai/shared';
 import { asSchema, type ToolSet } from 'ai';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, expect, test } from 'vitest';
@@ -88,6 +88,7 @@ const CHAT_TOOLS = [
   ...REVIEW_TOOLS,
   'add_guidance',
   'apply_rule',
+  'delete_budgets',
   'delete_category',
   'get_budgets',
   'get_decision',
@@ -96,6 +97,7 @@ const CHAT_TOOLS = [
   'list_connections',
   'list_decisions',
   'resolve_decisions',
+  'set_budgets',
   'split_transaction',
   'undo_decisions',
   'unpair_transfer',
@@ -171,4 +173,87 @@ test('there is no tool for deleting a transaction or an account', () => {
   expect(names.some((name) => name.includes('delete_transaction'))).toBe(false);
   expect(names.some((name) => name.includes('delete_account'))).toBe(false);
   expect(names.some((name) => name.includes('create_transaction'))).toBe(false);
+});
+
+/* ---------- budgets ---------- */
+
+interface BudgetResult {
+  changed: number;
+  failed?: { id: string; error: string }[];
+  budgets: { current: BudgetAmount | null; next: { month: string } | null }[];
+}
+
+const budgetIn = async (month: string, name: string): Promise<BudgetAmount | null> => {
+  const { settings } = await call<BudgetMonth>('get_budgets', { month });
+  return settings.find((setting) => setting.categoryName === name)?.current ?? null;
+};
+
+test('it can create, change and delete budgets, and each is attributed to it', async () => {
+  const groceries = (await categoryNamed('Groceries')).id;
+  const travel = (await categoryNamed('Travel')).id;
+
+  const created = await call<BudgetResult>('set_budgets', {
+    month: '2026-08',
+    scope: 'year',
+    budgets: [
+      { categoryId: groceries, period: 'monthly', amountMinor: 40_000 },
+      { categoryId: travel, period: 'annual', amountMinor: 150_000 },
+    ],
+  });
+  expect(created.changed).toBe(2);
+  expect(await budgetIn('2026-01', 'Groceries')).toEqual({
+    period: 'monthly',
+    amountMinor: 40_000,
+  });
+  expect(await budgetIn('2026-08', 'Travel')).toEqual({ period: 'annual', amountMinor: 150_000 });
+
+  await call('set_budgets', {
+    month: '2026-08',
+    scope: 'month',
+    budgets: [{ categoryId: groceries, period: 'monthly', amountMinor: 50_000 }],
+  });
+  expect((await budgetIn('2026-07', 'Groceries'))?.amountMinor).toBe(40_000);
+  expect((await budgetIn('2026-08', 'Groceries'))?.amountMinor).toBe(50_000);
+
+  const deleted = await call<BudgetResult>('delete_budgets', {
+    month: '2026-08',
+    scope: 'year',
+    categoryIds: [groceries],
+  });
+  expect(deleted.budgets[0]).toMatchObject({ current: null, next: null });
+  expect(await budgetIn('2026-01', 'Groceries')).toBeNull();
+  expect(await budgetIn('2026-08', 'Travel')).not.toBeNull();
+
+  const events = await app.repositories.audit.list({ actors: ['assistant'], entity: 'budget' });
+  expect(events.items.map((event) => event.action)).toEqual([
+    'delete',
+    'update',
+    'update',
+    'update',
+  ]);
+});
+
+test('a budget that would make no sense is refused, without losing the others', async () => {
+  const timing = { month: '2026-08', scope: 'year' };
+  const income = { categoryId: (await categoryNamed('Income')).id, period: 'monthly' };
+  const health = { categoryId: (await categoryNamed('Health')).id, period: 'monthly' };
+
+  const result = await call<BudgetResult>('set_budgets', {
+    ...timing,
+    budgets: [
+      { ...income, amountMinor: 100 },
+      { ...health, amountMinor: 5_000 },
+    ],
+  });
+  expect(result.changed).toBe(1);
+  expect(result.failed?.[0]).toMatchObject({ id: income.categoryId });
+  expect((await budgetIn('2026-08', 'Health'))?.amountMinor).toBe(5_000);
+
+  await expect(
+    call('set_budgets', {
+      ...timing,
+      currency: 'USD',
+      budgets: [{ ...health, amountMinor: 100 }],
+    }),
+  ).rejects.toThrow('No account is held in USD');
 });
