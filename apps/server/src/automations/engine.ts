@@ -5,10 +5,8 @@ import type {
   RuleCondition,
   Transaction,
 } from '@finai/shared';
-import type { Codex } from '@openai/codex-sdk';
 
-import { threadOptions } from '../codex/client.js';
-import type { Config } from '../config.js';
+import type { Assistant } from '../assistant/client.js';
 import type { AuditRepository } from '../db/repositories/audit.js';
 import type { AutomationRepository } from '../db/repositories/automations.js';
 import type { CategoryRepository } from '../db/repositories/categories.js';
@@ -19,8 +17,7 @@ export interface AutomationEngineDeps {
   transactions: TransactionRepository;
   categories: CategoryRepository;
   audit: AuditRepository;
-  codex: Codex;
-  config: Config;
+  assistant: Assistant;
   log: { warn: (context: unknown, message: string) => void };
 }
 
@@ -177,7 +174,7 @@ const OUTPUT_SCHEMA = {
 };
 
 /**
- * Asks Codex to categorize a single transaction. The model picks from the
+ * Asks the model to categorize a single transaction. The model picks from the
  * existing category names rather than inventing one, so the reply maps back to
  * a real row; anything unrecognized is treated as "no match".
  */
@@ -187,8 +184,6 @@ async function askAssistant(
   transaction: Transaction,
   categories: Category[],
 ): Promise<string | null> {
-  const thread = deps.codex.startThread(threadOptions(deps.config));
-
   const input = [
     'You are categorizing a single bank transaction for a personal finance app.',
     '',
@@ -210,16 +205,9 @@ async function askAssistant(
     '',
     'Available categories (choose one by exact name, or return an empty string):',
     categories.map((category) => `- ${category.name}`).join('\n'),
-    '',
-    'Answer only with the requested JSON. Do not run any commands.',
   ].join('\n');
 
-  const turn = await thread.run(input, {
-    outputSchema: OUTPUT_SCHEMA,
-    signal: AbortSignal.timeout(AI_TIMEOUT_MS),
-  });
-
-  const answer = parseAnswer(turn.finalResponse);
+  const answer = parseAnswer(await deps.assistant.complete(input, OUTPUT_SCHEMA, AI_TIMEOUT_MS));
   if (!answer) return null;
 
   const match = categories.find(

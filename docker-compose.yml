@@ -12,12 +12,15 @@ services:
       PORT: '3000'
       LOG_LEVEL: info
       DATA_DIR: /data
-      CODEX_HOME: /data/codex
+      # Pays for the assistant. Put it in a .env file beside this one.
+      AI_API_KEY: ${AI_API_KEY:-}
+      # Optional; see .env.example.
+      AI_MODEL: ${AI_MODEL:-}
+      AI_REASONING: ${AI_REASONING:-}
+      AI_BASE_URL: ${AI_BASE_URL:-}
       # How often connections pull in new transactions. 0 leaves it to the
       # "sync now" button on the Connections page.
       CONNECTION_SYNC_INTERVAL_MINUTES: '360'
     volumes:
-      # Application data (database, uploads) and Codex credentials.
-      # Codex auth lives in ./data/codex so `codex login` only has to run once:
-      #   docker compose exec -it finai codex login
+      # Application data: the database and chat transcripts.
       - ./data:/data

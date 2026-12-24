@@ -2,7 +2,7 @@
  * Circular progress indicator.
  *
  * Determinate when the caller knows how far along the work is, indeterminate
- * otherwise. Most of what this app waits on — a Codex turn, a bank feed, a
+ * otherwise. Most of what this app waits on — a model call, a bank feed, a
  * commit — reports nothing until it is finished, so indeterminate is the honest
  * default; a bar that invents a percentage is worse than one that admits it
  * does not know.

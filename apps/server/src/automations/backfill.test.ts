@@ -211,7 +211,7 @@ test('an AI automation refuses to guess its own numbers before it has run', asyn
 
   const result = await backfill(automation.id, { dryRun: true });
 
-  // Counting matches would cost the same Codex turns as running it, so the
+  // Counting matches would cost the same model calls as running it, so the
   // preview reports the size of the job and nothing more.
   expect(result.estimateOnly).toBe(true);
   expect(result.considered).toBe(1);

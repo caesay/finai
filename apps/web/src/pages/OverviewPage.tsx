@@ -1,4 +1,4 @@
-import type { CodexStatusResponse } from '@finai/shared';
+import type { AssistantStatusResponse } from '@finai/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 
@@ -21,9 +21,9 @@ export function OverviewPage() {
     queryFn: () => listAudit({ actors: ['automation'], pageSize: 5 }),
   });
 
-  const codex = useQuery({
-    queryKey: ['codex-status'],
-    queryFn: () => apiFetch<CodexStatusResponse>('/codex/status'),
+  const assistant = useQuery({
+    queryKey: ['assistant-status'],
+    queryFn: () => apiFetch<AssistantStatusResponse>('/assistant/status'),
   });
 
   const currency = accounts.data?.[0]?.currency ?? 'GBP';
@@ -48,8 +48,11 @@ export function OverviewPage() {
         />
         <Stat
           label="assistant"
-          value={codex.data ? (codex.data.authenticated ? 'ready' : 'needs login') : '—'}
-          hint={codex.data?.authenticated ? undefined : 'run codex login in the container'}
+          value={assistant.data ? (assistant.data.configured ? 'ready' : 'needs key') : '—'}
+          hint={
+            assistant.data &&
+            (assistant.data.configured ? assistant.data.model : 'set AI_API_KEY on the server')
+          }
         />
       </div>
 

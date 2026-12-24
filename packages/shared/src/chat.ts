@@ -1,4 +1,4 @@
-/** Contracts for the Codex-backed chat interface. */
+/** Contracts for the chat interface. */
 
 export type ChatRole = 'user' | 'assistant';
 
@@ -10,8 +10,7 @@ export interface ChatMessage {
 }
 
 /** Kinds of non-message work the agent reports while producing an answer. */
-export type ChatActivityKind =
-  'reasoning' | 'command' | 'file_change' | 'mcp_tool' | 'web_search' | 'todo' | 'error';
+export type ChatActivityKind = 'reasoning' | 'tool';
 
 export interface ChatActivity {
   id: string;
@@ -30,11 +29,6 @@ export interface ChatThreadSummary {
 }
 
 export interface ChatThread extends ChatThreadSummary {
-  /**
-   * Identifier of the underlying Codex thread. Null until the first turn
-   * completes; used to resume the conversation with full context.
-   */
-  codexThreadId: string | null;
   messages: ChatMessage[];
 }
 
@@ -46,7 +40,6 @@ export interface ChatTokenUsage {
 
 /** Server-sent events emitted while a turn runs. */
 export type ChatStreamEvent =
-  | { type: 'thread'; codexThreadId: string }
   | { type: 'message'; message: ChatMessage; complete: boolean }
   | { type: 'activity'; activity: ChatActivity }
   | { type: 'usage'; usage: ChatTokenUsage }

@@ -12,10 +12,11 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@ai-sdk/openai-compatible": "^3.0.112",
     "@fastify/static": "^11.0.0",
     "@finai/shared": "*",
-    "@modelcontextprotocol/sdk": "^1.32.3",
-    "@openai/codex-sdk": "^0.180.0",
+    "@openrouter/ai-sdk-provider": "^3.1.0",
+    "ai": "^7.1.20",
     "better-sqlite3": "^13.2.0",
     "drizzle-orm": "^0.45.4",
     "fastify": "^5.12.10",

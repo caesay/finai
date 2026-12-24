@@ -20,8 +20,7 @@ export function startConnectionSync(app: FastifyInstance): void {
   const context: SyncContext = {
     repositories: app.repositories,
     providers: app.providers,
-    codex: app.codex,
-    config: app.config,
+    assistant: app.assistant,
     log: { warn: (fields, message) => app.log.warn(fields, message) },
   };
 

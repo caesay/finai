@@ -6,10 +6,8 @@ import type {
   RemoteAccount,
 } from '@finai/shared';
 import { ACCOUNT_TYPES } from '@finai/shared';
-import type { Codex } from '@openai/codex-sdk';
 
-import { threadOptions } from '../codex/client.js';
-import type { Config } from '../config.js';
+import type { Assistant } from '../assistant/client.js';
 
 /** How long the assistant may spend proposing a mapping. */
 const TIMEOUT_MS = 90_000;
@@ -60,7 +58,7 @@ export interface LinkSuggestion {
 }
 
 /**
- * Asks Codex to match remote accounts against the accounts already here.
+ * Asks the model to match remote accounts against the accounts already here.
  *
  * Same bargain as the CSV importer: the model only decides which of three
  * things happens to each remote account, and every id it returns is checked
@@ -68,14 +66,11 @@ export interface LinkSuggestion {
  * shown for editing before anything is written.
  */
 export async function suggestLinks(
-  codex: Codex,
-  config: Config,
+  assistant: Assistant,
   remote: RemoteAccount[],
   accounts: Account[],
 ): Promise<LinkSuggestion> {
   if (remote.length === 0) return { plan: [], confidence: 'high', reason: '' };
-
-  const thread = codex.startThread(threadOptions(config));
 
   const input = [
     'Decide what each remote bank account from an aggregator should do here.',
@@ -112,16 +107,11 @@ export async function suggestLinks(
     '- For create, bank is the institution and name is a short human label.',
     '- Use ignore for accounts that are not worth tracking, and say why.',
     '- Return one decision per remote account, no more.',
-    '',
-    'Answer only with the requested JSON. Do not run any commands.',
   ].join('\n');
 
-  const turn = await thread.run(input, {
-    outputSchema: OUTPUT_SCHEMA,
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  });
+  const answer = await assistant.complete(input, OUTPUT_SCHEMA, TIMEOUT_MS);
 
-  return toSuggestion(turn.finalResponse, remote, accounts);
+  return toSuggestion(answer, remote, accounts);
 }
 
 interface RawDecision {

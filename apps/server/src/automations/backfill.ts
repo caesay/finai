@@ -15,10 +15,10 @@ const SAMPLE_LIMIT = 20;
 const MAX_TRANSACTIONS = 20_000;
 
 /**
- * An AI automation spends a Codex turn per transaction, so a backfill of one is
+ * An AI automation spends a model call per transaction, so a backfill of one is
  * charged per row rather than per run. The ceiling is low on purpose: a rule
  * over ten thousand rows is free, the same thing on an AI automation is ten
- * thousand turns.
+ * thousand calls.
  */
 const MAX_AI_TRANSACTIONS = 200;
 

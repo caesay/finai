@@ -2,11 +2,10 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import fastifyStatic from '@fastify/static';
-import type { Codex } from '@openai/codex-sdk';
 import Fastify, { type FastifyInstance } from 'fastify';
 
+import { Assistant } from './assistant/client.js';
 import { ChatStore } from './chat/store.js';
-import { createCodex, ensureAgentDirectory } from './codex/client.js';
 import { createProviders, type ProviderRegistry } from './connections/providers/index.js';
 import { startConnectionSync } from './connections/scheduler.js';
 import type { Config } from './config.js';
@@ -49,7 +48,6 @@ export async function buildApp(config: Config): Promise<FastifyInstance> {
 
   const chatStore = new ChatStore(config.dataDir);
   await chatStore.init();
-  await ensureAgentDirectory(config);
 
   // Tests run against a throwaway in-memory database.
   const database =
@@ -59,7 +57,7 @@ export async function buildApp(config: Config): Promise<FastifyInstance> {
   if (seeded > 0) app.log.info({ seeded }, 'seeded default categories');
 
   app.decorate('config', config);
-  app.decorate('codex', createCodex(config));
+  app.decorate('assistant', new Assistant(config));
   app.decorate('chatStore', chatStore);
   app.decorate('repositories', repositories);
   app.decorate('providers', createProviders(config));
@@ -108,7 +106,7 @@ async function registerWebClient(app: FastifyInstance, config: Config): Promise<
 declare module 'fastify' {
   interface FastifyInstance {
     config: Config;
-    codex: Codex;
+    assistant: Assistant;
     chatStore: ChatStore;
     repositories: Repositories;
     providers: ProviderRegistry;

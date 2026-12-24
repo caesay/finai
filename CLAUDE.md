@@ -7,7 +7,7 @@ API, React front end, one Docker image, published to `ghcr.io/caesay/finai`.
 
 ```
 packages/shared   @finai/shared — API contracts imported by both sides
-apps/server       @finai/server — Fastify API, SQLite, Codex integration
+apps/server       @finai/server — Fastify API, SQLite, AI assistant
 apps/web          @finai/web    — Vite + React client
 ```
 
@@ -103,7 +103,7 @@ database, which is what the tests use.
 Automations run when a transaction is created or imported. They execute in
 `sortOrder` and **the first one that changes the transaction wins**, like a mail
 filter chain — put cheap deterministic rules above AI ones, because an AI
-automation spends a Codex turn per transaction. A transaction that arrives with
+automation spends a model call per transaction. A transaction that arrives with
 a category already set skips the chain entirely.
 
 Two kinds: `rule` (all conditions must match; the automation names the category)
@@ -124,44 +124,52 @@ changes whether a row still matches the filter it was selected under. An AI
 backfill is capped at 200 transactions and cannot be previewed — counting its
 matches costs the same turns as running it.
 
-## Codex
+## Assistant
 
-The Codex SDK drives the `codex` CLI, which the Docker image installs globally.
-Credentials come from `CODEX_HOME` (`/data/codex`, a mounted volume), so a single
-`codex login` covers both the chat assistant and AI automations and inference is
-billed to the subscription rather than to an API key.
+The Vercel AI SDK (`ai`) talks to the model, through OpenRouter by default, and
+every call is billed per token to `AI_API_KEY`. `AI_MODEL` and `AI_REASONING`
+pick the model and how hard it thinks (Claude Opus 5.6 at medium), and
+`AI_BASE_URL` swaps OpenRouter for any OpenAI-compatible API. Only
+`assistant/client.ts` knows which provider is in use; keep it that way. Without
+a key everything except the assistant still works. For local development the key
+goes in `apps/server/.env`, which is gitignored.
 
-**The agent has no shell and no filesystem.** `shell_tool`, `unified_exec`,
-`browser_use` and `computer_use` are switched off through Codex feature flags in
-`codex/client.ts`, so the model is never offered them and does not go hunting
-for the database on disk. Every thread also runs in `DATA_DIR/agent`, which is
-kept empty, so a future Codex release that hands out a file tool anyway finds
-nothing. Use `threadOptions(config)` to start a thread — never hand-roll the
-options, or a turn will end up pointed at the data directory again.
+**The agent has no tools except ours.** The SDK offers a model only the tools a
+request lists, and `assistant/tools.ts` is the only list, so there is no shell or
+filesystem to switch off. Reads are broad; writes are narrow on purpose —
+categorize a transaction, create a category, and create, edit, delete or run an
+automation. There is deliberately no tool that creates or deletes a transaction,
+account or connection: those record what a bank did, and the assistant gets
+opinions about them rather than authorship. Its writes to transactions and
+automations are audited as `assistant`.
 
-Its reach is `mcp/tools.ts`, served over streamable HTTP at `/api/mcp` by this
-same server (so tools share the repositories the routes use) and registered with
-the CLI via config overrides. Reads are broad; writes are narrow on purpose —
-categorize a transaction, and create, edit, delete or run an automation. There
-is deliberately no tool that creates or deletes a transaction, account or
-connection: those record what a bank did, and the assistant gets opinions about
-them rather than authorship. Every write it makes is audited as `assistant`.
+A tool that cannot do what it was asked throws with an explanation. The SDK
+hands that to the model as a failed result, so it can correct itself instead of
+the turn dying.
 
-A tool that fails returns `isError` with an explanation rather than throwing, so
-the model can correct itself instead of the turn dying.
+Chat (`chat/service.ts`) is a loop of model calls and tool runs, capped at 40
+steps. A model remembers nothing between requests, so `ChatStore` keeps two
+copies of a conversation: the messages the UI shows, and the full history to
+send back, saved after each finished step. That history is only reused while the
+model, instructions and tools are unchanged, because some models refuse their
+earlier reasoning otherwise; after a change the conversation restarts from its
+visible messages. Keep anything that varies, such as the date, out of the system
+prompt.
+
+The CSV, account-linking and automation questions are single calls through
+`Assistant.complete`, which asks for JSON in a given schema. Not every model
+enforces a schema, so callers check every value they read.
+
+- Reasoning is set on the model, in `createModel`. OpenRouter's package ignores
+  the AI SDK's own `reasoning` option without a warning.
+- Provider errors carry the whole request. `toAssistantError` reduces them to a
+  sentence so bank transactions never reach the log.
 
 The sparkle on a transaction writes a question into the chat box and opens it.
 It does not send: you choose whether it goes to the conversation already open or
 a new one, and you can edit it first. There is no server-side proposal flow any
 more — the assistant proposes a rule by talking, and creates it with
 `create_automation` like any other tool call.
-
-`default_tools_approval_mode = "approve"` on the MCP server is load-bearing.
-Without it every tool call raises a permission request, and a turn started by an
-HTTP request has nobody to answer it — the CLI resolves it as "user cancelled
-MCP tool call" and the agent reports, convincingly and wrongly, that it has no
-access. Approving up front is safe precisely because the tool list is the
-boundary.
 
 ## Icons
 

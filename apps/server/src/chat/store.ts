@@ -3,17 +3,27 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type { ChatMessage, ChatThread } from '@finai/shared';
+import type { ModelMessage } from 'ai';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The conversation as the model sees it, tool calls and reasoning included. */
+export interface ChatHistory {
+  /** Identifies the model, instructions and tools the messages came from. */
+  fingerprint: string;
+  messages: ModelMessage[];
+}
+
+/** What a thread's file holds; `history` never leaves the server. */
+type StoredThread = ChatThread & { history?: ChatHistory };
 
 /**
  * Chat transcripts on disk, one JSON file per thread.
  *
- * Codex keeps its own session state under CODEX_HOME and can resume a thread
- * by id, but it exposes no API for reading history back, so the transcript the
- * UI renders is stored here. Deliberately file-based: a single-user homelab
- * deployment does not need a database for this, and swapping in SQLite later
- * only touches this module.
+ * Each file holds the conversation twice: the messages the UI renders, and the
+ * history a model has to be sent again on every request. Deliberately
+ * file-based: a single-user homelab deployment does not need a database for
+ * this, and swapping in SQLite later only touches this module.
  */
 export class ChatStore {
   readonly #dir: string;
@@ -36,7 +46,6 @@ export class ChatStore {
       createdAt: now,
       updatedAt: now,
       messageCount: 0,
-      codexThreadId: null,
       messages: [],
     };
 
@@ -45,15 +54,17 @@ export class ChatStore {
   }
 
   async get(id: string): Promise<ChatThread | null> {
-    if (!UUID_PATTERN.test(id)) return null;
+    const stored = await this.#read(id);
+    if (!stored) return null;
 
-    try {
-      const raw = await readFile(this.#path(id), 'utf8');
-      return JSON.parse(raw) as ChatThread;
-    } catch (error) {
-      if (isNotFound(error)) return null;
-      throw error;
-    }
+    const { history: _history, ...thread } = stored;
+    return thread;
+  }
+
+  /** The saved history, or null if there is none under this fingerprint. */
+  async history(id: string, fingerprint: string): Promise<ModelMessage[] | null> {
+    const history = (await this.#read(id))?.history;
+    return history?.fingerprint === fingerprint ? history.messages : null;
   }
 
   async delete(id: string): Promise<void> {
@@ -74,9 +85,9 @@ export class ChatStore {
     });
   }
 
-  async setCodexThreadId(id: string, codexThreadId: string): Promise<void> {
+  async saveHistory(id: string, history: ChatHistory): Promise<void> {
     await this.#update(id, (thread) => {
-      thread.codexThreadId = codexThreadId;
+      thread.history = history;
     });
   }
 
@@ -84,9 +95,20 @@ export class ChatStore {
     return join(this.#dir, `${id}.json`);
   }
 
-  async #update(id: string, mutate: (thread: ChatThread) => void): Promise<void> {
+  async #read(id: string): Promise<StoredThread | null> {
+    if (!UUID_PATTERN.test(id)) return null;
+
+    try {
+      return JSON.parse(await readFile(this.#path(id), 'utf8')) as StoredThread;
+    } catch (error) {
+      if (isNotFound(error)) return null;
+      throw error;
+    }
+  }
+
+  async #update(id: string, mutate: (thread: StoredThread) => void): Promise<void> {
     const run = this.#queue.then(async () => {
-      const thread = await this.get(id);
+      const thread = await this.#read(id);
       if (!thread) throw new Error(`Unknown chat thread: ${id}`);
       mutate(thread);
       await this.#write(thread);
@@ -98,7 +120,7 @@ export class ChatStore {
   }
 
   /** Write to a temporary file first so a crash cannot truncate a transcript. */
-  async #write(thread: ChatThread): Promise<void> {
+  async #write(thread: StoredThread): Promise<void> {
     const target = this.#path(thread.id);
     const temporary = `${target}.tmp`;
     await writeFile(temporary, JSON.stringify(thread, null, 2), 'utf8');

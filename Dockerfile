@@ -24,13 +24,7 @@ ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     WEB_DIST=/app/apps/web/dist \
     # Persisted application state (chat transcripts today, the database later).
-    DATA_DIR=/data \
-    # Codex CLI stores its config and OAuth credentials here. Mount a volume at
-    # this path so `codex login` survives container restarts and image updates.
-    CODEX_HOME=/data/codex
-
-# The Codex SDK drives the Codex CLI, so the CLI has to exist in the image.
-RUN npm install -g @openai/codex@0.180.0 && npm cache clean --force
+    DATA_DIR=/data
 
 WORKDIR /app
 COPY --from=build /app/node_modules node_modules
@@ -41,7 +35,7 @@ COPY --from=build /app/apps/server/package.json apps/server/package.json
 COPY --from=build /app/apps/server/dist apps/server/dist
 COPY --from=build /app/apps/web/dist apps/web/dist
 
-RUN mkdir -p /data/codex && chown -R node:node /data
+RUN mkdir -p /data && chown -R node:node /data
 USER node
 
 EXPOSE 3000

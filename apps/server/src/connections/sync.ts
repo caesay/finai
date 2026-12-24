@@ -4,10 +4,9 @@ import type {
   ConnectionAccountSyncResult,
   ConnectionSyncResult,
 } from '@finai/shared';
-import type { Codex } from '@openai/codex-sdk';
 
+import type { Assistant } from '../assistant/client.js';
 import { runAutomationsForTransaction } from '../automations/engine.js';
-import type { Config } from '../config.js';
 import type { Repositories } from '../db/repositories/index.js';
 import { providerFor, type ProviderRegistry } from './providers/index.js';
 import {
@@ -19,8 +18,7 @@ import {
 export interface SyncContext {
   repositories: Repositories;
   providers: ProviderRegistry;
-  codex: Codex;
-  config: Config;
+  assistant: Assistant;
   log: { warn: (context: unknown, message: string) => void };
 }
 
@@ -179,8 +177,7 @@ async function syncAccount(
         transactions: context.repositories.transactions,
         categories: context.repositories.categories,
         audit: context.repositories.audit,
-        codex: context.codex,
-        config: context.config,
+        assistant: context.assistant,
         log: context.log,
       },
       transaction,

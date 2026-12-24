@@ -37,7 +37,7 @@ export function ConnectionReviewPage() {
   const review = useQuery({
     queryKey: ['connection-review', id],
     queryFn: () => reviewConnection(id),
-    // Each run costs a Codex turn, so it is asked for once and then edited
+    // Each run costs a model call, so it is asked for once and then edited
     // locally until it is confirmed.
     staleTime: Infinity,
     refetchOnWindowFocus: false,

@@ -1,8 +1,6 @@
 import type { CsvMapping, CsvMappingSuggestion } from '@finai/shared';
-import type { Codex } from '@openai/codex-sdk';
 
-import { threadOptions } from '../codex/client.js';
-import type { Config } from '../config.js';
+import type { Assistant } from '../assistant/client.js';
 import type { ParsedCsv } from './csv.js';
 
 /** How long the assistant may spend proposing a mapping. */
@@ -68,17 +66,14 @@ const OUTPUT_SCHEMA = {
 };
 
 /**
- * Asks Codex which CSV column is which. The model never sees or produces the
+ * Asks the model which CSV column is which. The model never sees or produces the
  * imported rows — it only names columns, and the mechanical transform in
  * mapping.ts does the conversion.
  */
 export async function suggestMapping(
-  codex: Codex,
-  config: Config,
+  assistant: Assistant,
   csv: ParsedCsv,
 ): Promise<CsvMappingSuggestion> {
-  const thread = codex.startThread(threadOptions(config));
-
   const sample = csv.rows.slice(0, 8);
   const input = [
     'Map the columns of a bank statement CSV onto a transaction record.',
@@ -99,16 +94,11 @@ export async function suggestMapping(
     '- Map balanceColumn when the file carries a running account balance, and',
     '  feeColumn when a fee is billed separately from the amount.',
     '- Return an empty string for any column that does not exist in this file.',
-    '',
-    'Answer only with the requested JSON. Do not run any commands.',
   ].join('\n');
 
-  const turn = await thread.run(input, {
-    outputSchema: OUTPUT_SCHEMA,
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  });
+  const answer = await assistant.complete(input, OUTPUT_SCHEMA, TIMEOUT_MS);
 
-  return toSuggestion(turn.finalResponse, csv.headers);
+  return toSuggestion(answer, csv.headers);
 }
 
 function toSuggestion(response: string, headers: string[]): CsvMappingSuggestion {

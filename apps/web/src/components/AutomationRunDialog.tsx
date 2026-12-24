@@ -114,11 +114,11 @@ export function AutomationRunDialog({
                     )}
                   </p>
 
-                  {/* An AI automation spends a Codex turn per transaction, so the
+                  {/* An AI automation spends a model call per transaction, so the
                       cost of the run scales with the rows, not the click. */}
                   {result.estimateOnly && (
                     <p className="error">
-                      Each one costs a Codex turn, and the matches cannot be previewed without
+                      Each one costs a model call, and the matches cannot be previewed without
                       spending them.
                     </p>
                   )}

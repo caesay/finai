@@ -30,7 +30,7 @@ export const deleteConnection = (id: string): Promise<void> =>
 export const listConnectionAccounts = (id: string): Promise<ConnectionAccount[]> =>
   apiFetch<ConnectionAccount[]>(`/connections/${id}/accounts`);
 
-/** Costs a Codex turn, so it is only asked for when the review screen opens. */
+/** Costs a model call, so it is only asked for when the review screen opens. */
 export const reviewConnection = (id: string): Promise<ConnectionReview> =>
   apiFetch<ConnectionReview>(`/connections/${id}/review`, { method: 'POST' });
 

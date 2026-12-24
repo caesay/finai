@@ -32,7 +32,7 @@ const csvSchema = z.string().min(1).max(20_000_000);
 export async function importRoutes(app: FastifyInstance): Promise<void> {
   /**
    * Parses the file and asks the assistant which column is which. This is the
-   * only step that costs a Codex turn; preview and commit are mechanical.
+   * only step that costs a model call; preview and commit are mechanical.
    */
   app.post('/imports/analyze', async (request, reply) => {
     const { csv } = z.object({ csv: csvSchema }).parse(request.body);
@@ -45,7 +45,7 @@ export async function importRoutes(app: FastifyInstance): Promise<void> {
       return badRequest(reply, `That file has more than ${String(MAX_ROWS)} rows`);
     }
 
-    const suggestion = await suggestMapping(app.codex, app.config, parsed);
+    const suggestion = await suggestMapping(app.assistant, parsed);
 
     const analysis: CsvAnalysis = {
       headers: parsed.headers,
@@ -125,8 +125,7 @@ export async function importRoutes(app: FastifyInstance): Promise<void> {
           transactions: app.repositories.transactions,
           categories: app.repositories.categories,
           audit: app.repositories.audit,
-          codex: app.codex,
-          config: app.config,
+          assistant: app.assistant,
           log: { warn: (context, message) => app.log.warn(context, message) },
         },
         transaction,

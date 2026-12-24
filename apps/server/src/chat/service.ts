@@ -1,27 +1,30 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
-import type { Codex, ThreadEvent, ThreadItem } from '@openai/codex-sdk';
 import type { ChatActivity, ChatMessage, ChatStreamEvent, ChatThread } from '@finai/shared';
+import { asSchema, isStepCount, type ModelMessage, streamText, type ToolSet } from 'ai';
 
-import { threadOptions } from '../codex/client.js';
-import type { Config } from '../config.js';
+import {
+  type Assistant,
+  AssistantError,
+  describeFinish,
+  toAssistantError,
+} from '../assistant/client.js';
 import type { ChatStore } from './store.js';
 
 /**
- * What the assistant is told before its first message.
+ * What the assistant is told about where it is.
  *
- * It has no shell and no filesystem — both are switched off in
- * `codex/client.ts` — so this says where the data actually is, to stop it
- * hunting for a database it will never find.
+ * Keep anything that varies, such as the date, out of it. Some
+ * models reject their earlier reasoning when it comes back under different
+ * instructions, so a change here starts every open conversation over from its
+ * visible transcript.
  */
-const BRIEF = [
+const SYSTEM = [
   'You are the assistant inside finai, a personal finance tracker.',
   '',
   "The user's accounts, transactions, categories, automations and bank",
-  'connections are reachable only through the tools on the "finai" MCP server.',
-  'You have no shell, no filesystem and no network: there is no database file to',
-  'find and no command to run. If a tool for something does not exist, say so',
-  'rather than looking for another way in.',
+  'connections are reachable only through your tools. If a tool for something',
+  'does not exist, say so.',
   '',
   'Money is an integer count of minor units — pence or cents — and a negative',
   'amount means money left the account. Never write an amount as a decimal back',
@@ -31,20 +34,33 @@ const BRIEF = [
   'everything that arrives later, and run_automation applies it to what is',
   'already here. Dry run it and tell the user the numbers before running it for',
   'real.',
+  '',
+  'Replies appear in a small chat panel that shows plain text, so write short',
+  'plain prose or simple lists rather than Markdown tables and headings.',
 ].join('\n');
 
+/** Covers reasoning as well as the reply, for each step of a turn. */
+const MAX_OUTPUT_TOKENS = 32_000;
+
+/** Model calls one question may take, so a confused turn cannot spend forever. */
+const MAX_STEPS = 40;
+
+/** Least time between two updates of a reply that is still being written. */
+const UPDATE_INTERVAL_MS = 50;
+
 export interface ChatServiceDeps {
-  codex: Codex;
+  assistant: Assistant;
   store: ChatStore;
-  config: Config;
+  tools: ToolSet;
 }
 
 /**
- * Runs one turn against Codex and yields UI events as they arrive.
+ * Runs one turn against the model and yields UI events as they arrive.
  *
- * The user message is persisted before the turn starts so a crash mid-turn
- * still leaves a coherent transcript; assistant messages are persisted as they
- * complete.
+ * A model remembers nothing between requests, so the conversation it is sent —
+ * reasoning, tool calls and results included — is kept beside the transcript.
+ * It is saved after every finished step, so stopping a turn halfway keeps the
+ * work already done and never leaves a tool call without its result.
  */
 export async function* runTurn(
   deps: ChatServiceDeps,
@@ -52,7 +68,16 @@ export async function* runTurn(
   text: string,
   signal: AbortSignal,
 ): AsyncGenerator<ChatStreamEvent> {
-  const { codex, store, config } = deps;
+  const { assistant, store, tools } = deps;
+
+  const fingerprint = await fingerprintOf(assistant.modelId, tools);
+  const history: ModelMessage[] =
+    (await store.history(thread.id, fingerprint)) ?? fromTranscript(thread);
+
+  const remember = async (...messages: ModelMessage[]): Promise<void> => {
+    history.push(...messages);
+    await store.saveHistory(thread.id, { fingerprint, messages: history });
+  };
 
   await store.appendMessage(thread.id, {
     id: randomUUID(),
@@ -60,134 +85,143 @@ export async function* runTurn(
     text,
     createdAt: new Date().toISOString(),
   });
-
-  const options = threadOptions(config);
-
-  const isNewThread = !thread.codexThreadId;
-  const codexThread = thread.codexThreadId
-    ? codex.resumeThread(thread.codexThreadId, options)
-    : codex.startThread(options);
-
-  // The brief goes in front of the first message of a thread only; Codex keeps
-  // it in the conversation from there.
-  const turn = await codexThread.runStreamed(isNewThread ? `${BRIEF}\n\n${text}` : text, {
-    signal,
+  await remember({
+    role: 'user',
+    content: [
+      { type: 'text', text: `Today is ${new Date().toISOString().slice(0, 10)}.` },
+      { type: 'text', text },
+    ],
   });
 
-  // Codex numbers items from zero on every turn, so ids are only unique within
-  // a turn. Namespacing them keeps transcript entries distinct.
-  const turnId = randomUUID();
+  const result = streamText({
+    model: assistant.model,
+    instructions: SYSTEM,
+    messages: [...history],
+    tools,
+    stopWhen: isStepCount(MAX_STEPS),
+    maxOutputTokens: MAX_OUTPUT_TOKENS,
+    abortSignal: signal,
+    onStepEnd: async (step) => {
+      if (step.finishReason !== 'error') await remember(...step.response.messages);
+    },
+    // Errors are read off the stream below; the default prints them, and with
+    // them the conversation.
+    onError: () => undefined,
+  });
 
-  for await (const event of turn.events) {
-    for (const mapped of mapEvent(event, turnId)) {
-      if (mapped.type === 'thread') {
-        await store.setCodexThreadId(thread.id, mapped.codexThreadId);
-      }
+  // Providers number their blocks from zero on every step, so each one gets an
+  // id of its own here.
+  let id = '';
+  let written = '';
+  let sentAt = 0;
 
-      if (mapped.type === 'message' && mapped.complete) {
-        await store.appendMessage(thread.id, mapped.message);
-      }
+  for await (const part of result.stream) {
+    switch (part.type) {
+      case 'reasoning-start':
+        id = randomUUID();
+        written = '';
+        yield activity(id, 'reasoning', 'thinking…', 'in_progress');
+        break;
 
-      yield mapped;
+      case 'reasoning-delta':
+        written += part.text;
+        break;
+
+      case 'reasoning-end':
+        yield activity(id, 'reasoning', written.trim() || 'thought about it', 'completed');
+        break;
+
+      case 'text-start':
+        id = randomUUID();
+        written = '';
+        break;
+
+      case 'text-delta':
+        written += part.text;
+        if (Date.now() - sentAt >= UPDATE_INTERVAL_MS) {
+          sentAt = Date.now();
+          yield { type: 'message', message: reply(id, written), complete: false };
+        }
+        break;
+
+      case 'text-end':
+        if (written.trim()) {
+          const message = reply(id, written);
+          await store.appendMessage(thread.id, message);
+          yield { type: 'message', message, complete: true };
+        }
+        break;
+
+      case 'tool-call':
+        yield activity(part.toolCallId, 'tool', part.toolName, 'in_progress');
+        break;
+
+      case 'tool-result':
+        yield activity(part.toolCallId, 'tool', part.toolName, 'completed');
+        break;
+
+      case 'tool-error':
+        yield activity(part.toolCallId, 'tool', part.toolName, 'failed');
+        break;
+
+      case 'error':
+        throw toAssistantError(part.error);
+
+      case 'finish':
+        yield {
+          type: 'usage',
+          usage: {
+            inputTokens: part.totalUsage.inputTokens ?? 0,
+            cachedInputTokens: part.totalUsage.inputTokenDetails.cacheReadTokens ?? 0,
+            outputTokens: part.totalUsage.outputTokens ?? 0,
+          },
+        };
+        if (part.finishReason === 'tool-calls') {
+          throw new AssistantError(`Stopped after ${String(MAX_STEPS)} steps without an answer.`);
+        }
+        if (part.finishReason !== 'stop') {
+          throw new AssistantError(describeFinish(part.finishReason));
+        }
+        break;
+
+      default:
+        break;
     }
   }
 }
 
-/** Translates a Codex event into zero or more events the UI understands. */
-function mapEvent(event: ThreadEvent, turnId: string): ChatStreamEvent[] {
-  switch (event.type) {
-    case 'thread.started':
-      return [{ type: 'thread', codexThreadId: event.thread_id }];
-
-    case 'item.started':
-    case 'item.updated':
-    case 'item.completed':
-      return mapItem(event.item, `${turnId}:${event.item.id}`, event.type === 'item.completed');
-
-    case 'turn.completed':
-      return [
-        {
-          type: 'usage',
-          usage: {
-            inputTokens: event.usage.input_tokens,
-            cachedInputTokens: event.usage.cached_input_tokens,
-            outputTokens: event.usage.output_tokens,
-          },
-        },
-      ];
-
-    case 'turn.failed':
-      return [{ type: 'error', message: event.error.message }];
-
-    case 'error':
-      return [{ type: 'error', message: event.message }];
-
-    default:
-      return [];
-  }
+function reply(id: string, text: string): ChatMessage {
+  return { id, role: 'assistant', text, createdAt: new Date().toISOString() };
 }
 
-function mapItem(item: ThreadItem, id: string, complete: boolean): ChatStreamEvent[] {
-  if (item.type === 'agent_message') {
-    const message: ChatMessage = {
-      id,
-      role: 'assistant',
-      text: item.text,
-      createdAt: new Date().toISOString(),
-    };
-    return [{ type: 'message', message, complete }];
-  }
-
-  const activity = describeActivity(item, id, complete);
-  return activity ? [{ type: 'activity', activity }] : [];
+function activity(
+  id: string,
+  kind: ChatActivity['kind'],
+  text: string,
+  status: ChatActivity['status'],
+): ChatStreamEvent {
+  return { type: 'activity', activity: { id, kind, text, status } };
 }
 
-function describeActivity(item: ThreadItem, id: string, complete: boolean): ChatActivity | null {
-  const status = complete ? ('completed' as const) : ('in_progress' as const);
+/**
+ * Identifies what a conversation was held with. Reasoning and tool calls saved
+ * under one model, set of instructions or set of tools may be refused under
+ * another, so history from before a change is set aside rather than sent.
+ */
+async function fingerprintOf(modelId: string, tools: ToolSet): Promise<string> {
+  const offered = await Promise.all(
+    Object.entries(tools).map(async ([name, tool]) => [
+      name,
+      tool.description,
+      await asSchema(tool.inputSchema).jsonSchema,
+    ]),
+  );
+  return createHash('sha256')
+    .update(JSON.stringify([modelId, SYSTEM, offered]))
+    .digest('hex');
+}
 
-  switch (item.type) {
-    case 'reasoning':
-      return { id, kind: 'reasoning', text: item.text, status };
-
-    case 'command_execution':
-      return {
-        id,
-        kind: 'command',
-        text: item.command,
-        status: item.status === 'failed' ? 'failed' : status,
-      };
-
-    case 'file_change':
-      return {
-        id,
-        kind: 'file_change',
-        text: item.changes.map((change) => `${change.kind} ${change.path}`).join(', '),
-        status: item.status === 'failed' ? 'failed' : status,
-      };
-
-    case 'mcp_tool_call':
-      return {
-        id,
-        kind: 'mcp_tool',
-        text: `${item.server}.${item.tool}`,
-        status: item.status === 'failed' ? 'failed' : status,
-      };
-
-    case 'web_search':
-      return { id, kind: 'web_search', text: item.query, status };
-
-    case 'todo_list':
-      return {
-        id,
-        kind: 'todo',
-        text: item.items.map((todo) => `${todo.completed ? '[x]' : '[ ]'} ${todo.text}`).join('\n'),
-        status,
-      };
-
-    case 'error':
-      return { id, kind: 'error', text: item.message, status: 'failed' };
-
-    default:
-      return null;
-  }
+/** What can be recovered of a conversation from the messages the UI shows. */
+function fromTranscript(thread: ChatThread): ModelMessage[] {
+  return thread.messages.map(({ role, text }) => ({ role, content: text }));
 }

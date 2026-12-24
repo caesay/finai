@@ -10,10 +10,12 @@ export interface HealthResponse {
   version: string;
 }
 
-/** Response body of `GET /api/codex/status`. */
-export interface CodexStatusResponse {
-  codexHome: string;
-  authenticated: boolean;
+/** Response body of `GET /api/assistant/status`. */
+export interface AssistantStatusResponse {
+  /** True when a model can be reached. The key itself is not checked. */
+  configured: boolean;
+  /** Model the assistant runs on, as its provider names it. */
+  model: string;
 }
 
 /** Shape returned by the API for any handled error. */

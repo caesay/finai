@@ -3,21 +3,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { Account, Automation, Category, Transaction } from '@finai/shared';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { asSchema, type ToolSet } from 'ai';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 
 import { buildApp } from '../app.js';
 import { loadConfig } from '../config.js';
+import { createTools } from './tools.js';
 
 let app: FastifyInstance;
-let client: Client;
+let tools: ToolSet;
 let dataDir: string;
 let account: Account;
 
 beforeEach(async () => {
-  dataDir = await mkdtemp(join(tmpdir(), 'finai-mcp-'));
+  dataDir = await mkdtemp(join(tmpdir(), 'finai-tools-'));
   app = await buildApp(
     loadConfig({
       NODE_ENV: 'test',
@@ -28,39 +28,34 @@ beforeEach(async () => {
     }),
   );
 
-  await app.listen({ port: 0, host: '127.0.0.1' });
-  const address = app.server.address();
-  if (address === null || typeof address === 'string') throw new Error('no port');
-
   account = await app.repositories.accounts.create({ bank: 'Revolut', name: 'Personal GBP' });
 
-  client = new Client({ name: 'test', version: '0' });
-  await client.connect(
-    new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${String(address.port)}/api/mcp`)),
-  );
+  tools = createTools({
+    repositories: app.repositories,
+    assistant: app.assistant,
+    log: { warn: () => undefined },
+  });
 });
 
 afterEach(async () => {
-  await client.close();
   await app.close();
   await rm(dataDir, { recursive: true, force: true });
 });
 
-/** Tool results come back as a JSON string in a text block. */
+/** Checks the arguments and runs the tool, as the AI SDK does for the model. */
 async function call<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
-  const result = await client.callTool({ name, arguments: args });
-  const [block] = result.content as { type: string; text: string }[];
-  if (block?.type !== 'text') throw new Error(`${name} returned no text block`);
-  return JSON.parse(block.text) as T;
-}
+  const tool = tools[name];
+  if (!tool?.execute) throw new Error(`There is no tool called ${name}`);
 
-async function callRaw(
-  name: string,
-  args: Record<string, unknown> = {},
-): Promise<{ isError: boolean; text: string }> {
-  const result = await client.callTool({ name, arguments: args });
-  const [block] = result.content as { type: string; text: string }[];
-  return { isError: result.isError === true, text: block?.text ?? '' };
+  const input = await asSchema(tool.inputSchema).validate?.(args);
+  if (!input?.success) throw new Error(`Invalid arguments for ${name}`);
+
+  const result: unknown = await tool.execute(input.value, {
+    toolCallId: 'test',
+    messages: [],
+    context: undefined,
+  });
+  return JSON.parse(result as string) as T;
 }
 
 async function categoryNamed(name: string): Promise<Category> {
@@ -78,9 +73,8 @@ async function addTransaction(description: string): Promise<Transaction> {
   });
 }
 
-test('the assistant is offered finance tools and nothing else', async () => {
-  const { tools } = await client.listTools();
-  const names = tools.map((tool) => tool.name).sort();
+test('the assistant is offered finance tools and nothing else', () => {
+  const names = Object.keys(tools).sort();
 
   expect(names).toEqual([
     'create_automation',
@@ -158,33 +152,26 @@ test('it can write an automation and apply it to transactions already here', asy
   expect(page.total).toBe(2);
 });
 
-test('a bad id is reported to the model rather than thrown', async () => {
-  const result = await callRaw('set_transaction_category', {
-    transactionId: '00000000-0000-4000-8000-000000000000',
-    categoryId: null,
-  });
-
-  expect(result.isError).toBe(true);
-  expect(result.text).toContain('No transaction');
+test('a bad id is explained to the model', async () => {
+  await expect(
+    call('set_transaction_category', {
+      transactionId: '00000000-0000-4000-8000-000000000000',
+      categoryId: null,
+    }),
+  ).rejects.toThrow('No transaction');
 });
 
 test('a rule automation with no conditions is refused', async () => {
   const travel = await categoryNamed('Travel');
 
-  const result = await callRaw('create_automation', {
-    name: 'Everything',
-    kind: 'rule',
-    categoryId: travel.id,
-  });
-
-  expect(result.isError).toBe(true);
-  expect(result.text).toContain('at least one condition');
+  await expect(
+    call('create_automation', { name: 'Everything', kind: 'rule', categoryId: travel.id }),
+  ).rejects.toThrow('at least one condition');
   expect(await app.repositories.automations.list()).toHaveLength(0);
 });
 
-test('there is no tool for deleting a transaction or an account', async () => {
-  const { tools } = await client.listTools();
-  const names = tools.map((tool) => tool.name);
+test('there is no tool for deleting a transaction or an account', () => {
+  const names = Object.keys(tools);
 
   // Transactions and accounts are records of what a bank did; the assistant
   // gets to have opinions about them, not to rewrite them.

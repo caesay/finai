@@ -107,8 +107,8 @@ function Transcript({
 
       {!isLoading && messages.length === 0 && (
         <p className="chat__hint">
-          Ask about your finances. The assistant runs on Codex and will gain access to your accounts
-          and transactions as those land.
+          Ask about your finances. The assistant can read your accounts and transactions, categorize
+          them and manage automations.
         </p>
       )}
 

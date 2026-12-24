@@ -1,17 +1,15 @@
 import type { AutomationInput, RuleCondition } from '@finai/shared';
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { Codex } from '@openai/codex-sdk';
+import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 
 import { backfillAutomation } from '../automations/backfill.js';
-import type { Config } from '../config.js';
 import type { Repositories } from '../db/repositories/index.js';
+import type { Assistant } from './client.js';
 
-export interface McpDeps {
+export interface ToolDeps {
   repositories: Repositories;
-  config: Config;
   /** Only reached when an AI automation is run over existing transactions. */
-  codex: Codex;
+  assistant: Assistant;
   log: { warn: (context: unknown, message: string) => void };
 }
 
@@ -22,21 +20,34 @@ const MAX_PAGE_SIZE = 200;
  * The assistant's hands.
  *
  * Everything the agent is allowed to do to your finances is one of these tools.
- * It has no shell and no filesystem — see `codex/client.ts` — so this file is
- * the whole of its reach, and reviewing it is how you know what it can do.
+ * The model only ever sees the tools a request lists, and this is the only list, so
+ * this file is the whole of its reach and reviewing it is how you know what it
+ * can do.
  *
  * Writes are deliberately narrow: it can categorize a transaction and manage
  * automations, and that is all. It cannot create, edit or delete a
  * transaction, an account or a connection, because those are records of what
  * a bank did rather than opinions about it.
  */
-export function registerTools(server: McpServer, deps: McpDeps): void {
+export function createTools(deps: ToolDeps): ToolSet {
   const { repositories } = deps;
+  const tools: ToolSet = {};
 
-  server.registerTool(
+  const register = <Shape extends z.ZodRawShape>(
+    name: string,
+    definition: { description: string; inputSchema: Shape },
+    execute: (input: z.infer<z.ZodObject<Shape>>) => Promise<string>,
+  ): void => {
+    tools[name] = tool({
+      description: definition.description,
+      inputSchema: z.object(definition.inputSchema) as z.ZodType<z.infer<z.ZodObject<Shape>>>,
+      execute,
+    });
+  };
+
+  register(
     'list_accounts',
     {
-      title: 'List accounts',
       description:
         'Every account, with its derived balance in integer minor units (pence/cents) and the state of the connection feeding it, if any.',
       inputSchema: {},
@@ -44,20 +55,18 @@ export function registerTools(server: McpServer, deps: McpDeps): void {
     async () => json(await repositories.accounts.list()),
   );
 
-  server.registerTool(
+  register(
     'list_categories',
     {
-      title: 'List categories',
       description: 'Every category. Automations and transactions refer to these by id.',
       inputSchema: {},
     },
     async () => json(await repositories.categories.list()),
   );
 
-  server.registerTool(
+  register(
     'create_category',
     {
-      title: 'Create a category',
       description: 'Adds a category. Prefer an existing one; duplicates are a nuisance to merge.',
       inputSchema: {
         name: z.string().trim().min(1).max(60),
@@ -72,10 +81,9 @@ export function registerTools(server: McpServer, deps: McpDeps): void {
       json(await repositories.categories.create({ name, ...(color ? { color } : {}) })),
   );
 
-  server.registerTool(
+  register(
     'list_transactions',
     {
-      title: 'List transactions',
       description:
         'Transactions, newest first by default. Amounts are integer minor units and negative means money left the account. Use `uncategorized` to find what still needs a category.',
       inputSchema: {
@@ -94,10 +102,9 @@ export function registerTools(server: McpServer, deps: McpDeps): void {
     async (query) => json(await repositories.transactions.list(query)),
   );
 
-  server.registerTool(
+  register(
     'set_transaction_category',
     {
-      title: 'Categorize a transaction',
       description:
         'Sets or clears the category on one transaction. For anything repeatable, write an automation instead and run it over the existing rows.',
       inputSchema: {
@@ -107,15 +114,15 @@ export function registerTools(server: McpServer, deps: McpDeps): void {
     },
     async ({ transactionId, categoryId }) => {
       const before = await repositories.transactions.get(transactionId);
-      if (!before) return failure(`No transaction with id ${transactionId}`);
+      if (!before) throw new Error(`No transaction with id ${transactionId}`);
 
       if (categoryId !== null) {
         const category = await repositories.categories.get(categoryId);
-        if (!category) return failure(`No category with id ${categoryId}`);
+        if (!category) throw new Error(`No category with id ${categoryId}`);
       }
 
       const updated = await repositories.transactions.update(transactionId, { categoryId });
-      if (!updated) return failure('That transaction could not be updated');
+      if (!updated) throw new Error('That transaction could not be updated');
 
       await repositories.audit.record({
         actor: 'assistant',
@@ -130,10 +137,9 @@ export function registerTools(server: McpServer, deps: McpDeps): void {
     },
   );
 
-  server.registerTool(
+  register(
     'list_automations',
     {
-      title: 'List automations',
       description:
         'Every automation in the order it runs. The first one that changes an arriving transaction wins.',
       inputSchema: {},
@@ -141,10 +147,9 @@ export function registerTools(server: McpServer, deps: McpDeps): void {
     async () => json(await repositories.automations.list()),
   );
 
-  server.registerTool(
+  register(
     'create_automation',
     {
-      title: 'Create an automation',
       description:
         'Adds a rule that categorizes future transactions. Prefer kind "rule": it is deterministic and free, where "ai" spends a model turn per transaction. A new automation only affects transactions that arrive after it — use run_automation to apply it to transactions already here.',
       inputSchema: {
@@ -170,13 +175,13 @@ export function registerTools(server: McpServer, deps: McpDeps): void {
     },
     async ({ name, kind, categoryId, conditions, prompt, sortOrder, enabled }) => {
       const category = await repositories.categories.get(categoryId);
-      if (!category) return failure(`No category with id ${categoryId}`);
+      if (!category) throw new Error(`No category with id ${categoryId}`);
 
       if (kind === 'rule' && (conditions ?? []).length === 0) {
-        return failure('A rule automation needs at least one condition');
+        throw new Error('A rule automation needs at least one condition');
       }
       if (kind === 'ai' && !prompt?.trim()) {
-        return failure('An AI automation needs a prompt');
+        throw new Error('An AI automation needs a prompt');
       }
 
       const input: AutomationInput = {
@@ -202,10 +207,9 @@ export function registerTools(server: McpServer, deps: McpDeps): void {
     },
   );
 
-  server.registerTool(
+  register(
     'update_automation',
     {
-      title: 'Update an automation',
       description: 'Renames, reorders, enables or disables an existing automation.',
       inputSchema: {
         automationId: z.string().uuid(),
@@ -216,7 +220,7 @@ export function registerTools(server: McpServer, deps: McpDeps): void {
     },
     async ({ automationId, ...changes }) => {
       const automation = await repositories.automations.update(automationId, changes);
-      if (!automation) return failure(`No automation with id ${automationId}`);
+      if (!automation) throw new Error(`No automation with id ${automationId}`);
 
       await repositories.audit.record({
         actor: 'assistant',
@@ -230,17 +234,16 @@ export function registerTools(server: McpServer, deps: McpDeps): void {
     },
   );
 
-  server.registerTool(
+  register(
     'delete_automation',
     {
-      title: 'Delete an automation',
       description:
         'Removes an automation. Transactions it already categorized keep their category.',
       inputSchema: { automationId: z.string().uuid() },
     },
     async ({ automationId }) => {
       const automation = await repositories.automations.get(automationId);
-      if (!automation) return failure(`No automation with id ${automationId}`);
+      if (!automation) throw new Error(`No automation with id ${automationId}`);
 
       await repositories.automations.delete(automationId);
       await repositories.audit.record({
@@ -255,10 +258,9 @@ export function registerTools(server: McpServer, deps: McpDeps): void {
     },
   );
 
-  server.registerTool(
+  register(
     'run_automation',
     {
-      title: 'Run an automation over existing transactions',
       description:
         'Applies one automation to transactions already stored. Defaults to a dry run that changes nothing and reports what it would do — always dry run first and tell the user the numbers before running it for real.',
       inputSchema: {
@@ -275,7 +277,7 @@ export function registerTools(server: McpServer, deps: McpDeps): void {
     },
     async ({ automationId, dryRun, onlyUncategorized, accountId, from, to }) => {
       const automation = await repositories.automations.get(automationId);
-      if (!automation) return failure(`No automation with id ${automationId}`);
+      if (!automation) throw new Error(`No automation with id ${automationId}`);
 
       return json(
         await backfillAutomation(
@@ -284,8 +286,7 @@ export function registerTools(server: McpServer, deps: McpDeps): void {
             transactions: repositories.transactions,
             categories: repositories.categories,
             audit: repositories.audit,
-            codex: deps.codex,
-            config: deps.config,
+            assistant: deps.assistant,
             log: deps.log,
           },
           automation,
@@ -301,10 +302,9 @@ export function registerTools(server: McpServer, deps: McpDeps): void {
     },
   );
 
-  server.registerTool(
+  register(
     'list_connections',
     {
-      title: 'List connections',
       description:
         'Bank feeds and their health. A status of "disconnected" on an account means its open banking consent expired and the user has to reconnect at the provider.',
       inputSchema: {},
@@ -312,10 +312,9 @@ export function registerTools(server: McpServer, deps: McpDeps): void {
     async () => json(await repositories.connections.list()),
   );
 
-  server.registerTool(
+  register(
     'list_audit_events',
     {
-      title: 'List audit events',
       description: 'What has been changed and by whom, newest first.',
       inputSchema: {
         page: z.number().int().min(1).optional(),
@@ -327,16 +326,15 @@ export function registerTools(server: McpServer, deps: McpDeps): void {
     },
     async (query) => json(await repositories.audit.list(query)),
   );
+
+  return tools;
 }
 
-function json(value: unknown) {
-  return { content: [{ type: 'text' as const, text: JSON.stringify(value) }] };
-}
-
-/**
- * A tool that failed says so in its result rather than throwing: the model can
- * read this and correct itself, where a transport error just ends the turn.
+/*
+ * A tool that cannot do what it was asked throws, which reaches the model as a
+ * failed result it can read and correct itself from. The turn carries on.
  */
-function failure(message: string) {
-  return { content: [{ type: 'text' as const, text: message }], isError: true };
+
+function json(value: unknown): string {
+  return JSON.stringify(value);
 }

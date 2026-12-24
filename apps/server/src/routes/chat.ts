@@ -2,6 +2,7 @@ import type { ChatStreamEvent } from '@finai/shared';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 
+import { createTools } from '../assistant/tools.js';
 import { runTurn } from '../chat/service.js';
 
 const sendMessageSchema = z.object({
@@ -11,6 +12,12 @@ const sendMessageSchema = z.object({
 const threadParamsSchema = z.object({ id: z.string() });
 
 export async function chatRoutes(app: FastifyInstance): Promise<void> {
+  const tools = createTools({
+    repositories: app.repositories,
+    assistant: app.assistant,
+    log: { warn: (context, message) => app.log.warn(context, message) },
+  });
+
   app.post('/chat/threads', async (_request, reply) => {
     const thread = await app.chatStore.create();
     return reply.status(201).send(thread);
@@ -69,7 +76,7 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
 
     try {
       for await (const event of runTurn(
-        { codex: app.codex, store: app.chatStore, config: app.config },
+        { assistant: app.assistant, store: app.chatStore, tools },
         thread,
         text,
         abort.signal,
@@ -92,5 +99,5 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
 
 function toMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
-  return 'The agent failed to respond.';
+  return 'The assistant failed to respond.';
 }

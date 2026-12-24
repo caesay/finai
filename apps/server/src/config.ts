@@ -1,9 +1,16 @@
-import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 
 import { z } from 'zod';
 
 import { LUNCHFLOW_API_URL } from './connections/providers/lunchflow.js';
+
+/** Treats empty as unset, which is how docker-compose passes a missing variable. */
+const withDefault = (fallback: string) =>
+  z
+    .string()
+    .trim()
+    .default('')
+    .transform((value) => value || fallback);
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -17,16 +24,19 @@ const envSchema = z.object({
    * serves it as static files and handles SPA fallback.
    */
   WEB_DIST: z.string().optional(),
+  /** Pays for everything the assistant does. Empty leaves it switched off. */
+  AI_API_KEY: z.string().trim().default(''),
+  /** Model behind the chat, the suggestions and AI automations. */
+  AI_MODEL: withDefault('anthropic/claude-opus-5.6'),
+  /** How hard the model thinks before it answers. */
+  AI_REASONING: withDefault('medium').pipe(
+    z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']),
+  ),
   /**
-   * Directory holding Codex CLI config and OAuth credentials. The SDK shells
-   * out to the `codex` binary, which reads this location, so authenticating
-   * once with `codex login` is enough — no separate API key is billed.
+   * An OpenAI-compatible API to use instead of OpenRouter. The key becomes
+   * optional, since a model served locally rarely wants one.
    */
-  CODEX_HOME: z.string().optional(),
-  /** Explicit path to the `codex` binary when it is not on PATH. */
-  CODEX_PATH: z.string().optional(),
-  /** Model the agent runs on. Unset means the Codex CLI default. */
-  CODEX_MODEL: z.string().optional(),
+  AI_BASE_URL: z.string().trim().default(''),
   /** Root for persisted application state (chat transcripts and the database). */
   DATA_DIR: z.string().default('./data'),
   /**
@@ -51,9 +61,10 @@ export type Config = {
   host: string;
   logLevel: string;
   webDist: string | undefined;
-  codexHome: string;
-  codexPath: string | undefined;
-  codexModel: string | undefined;
+  aiApiKey: string;
+  aiModel: string;
+  aiReasoning: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+  aiBaseUrl: string;
   dataDir: string;
   databaseUrl: string;
   lunchflowApiUrl: string;
@@ -80,9 +91,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     host: value.HOST,
     logLevel: value.LOG_LEVEL,
     webDist: value.WEB_DIST,
-    codexHome: value.CODEX_HOME ?? join(homedir(), '.codex'),
-    codexPath: value.CODEX_PATH,
-    codexModel: value.CODEX_MODEL,
+    aiApiKey: value.AI_API_KEY,
+    aiModel: value.AI_MODEL,
+    aiReasoning: value.AI_REASONING,
+    aiBaseUrl: value.AI_BASE_URL,
     dataDir: resolve(value.DATA_DIR),
     databaseUrl: value.DATABASE_URL,
     lunchflowApiUrl: value.LUNCHFLOW_API_URL.replace(/\/+$/, ''),

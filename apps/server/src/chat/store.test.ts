@@ -35,11 +35,20 @@ test('persists messages and derives a title from the first user message', async 
   expect(reloaded?.messageCount).toBe(1);
 });
 
-test('records the codex thread id so a conversation can be resumed', async () => {
+test('keeps the history for resuming, but out of the thread the UI is given', async () => {
   const thread = await store.create();
-  await store.setCodexThreadId(thread.id, 'codex-123');
+  const messages = [{ role: 'user' as const, content: 'hello' }];
+  await store.saveHistory(thread.id, { fingerprint: 'v1', messages });
 
-  expect((await store.get(thread.id))?.codexThreadId).toBe('codex-123');
+  expect(await store.history(thread.id, 'v1')).toEqual(messages);
+  expect(await store.get(thread.id)).not.toHaveProperty('history');
+});
+
+test('sets aside history saved under different instructions or tools', async () => {
+  const thread = await store.create();
+  await store.saveHistory(thread.id, { fingerprint: 'v1', messages: [] });
+
+  expect(await store.history(thread.id, 'v2')).toBeNull();
 });
 
 test('returns null for unknown or malformed ids instead of touching the filesystem', async () => {

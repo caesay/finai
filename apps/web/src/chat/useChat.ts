@@ -19,7 +19,7 @@ export interface ChatState {
 
 /**
  * Owns the chat session. The thread id lives in localStorage so a page reload
- * resumes the same Codex conversation; "new chat" deletes it and starts over.
+ * resumes the same conversation; "new chat" deletes it and starts over.
  */
 export function useChat(): ChatState {
   const [messages, setMessages] = useState<ChatMessage[]>([]);

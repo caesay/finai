@@ -141,7 +141,7 @@ export async function connectionRoutes(app: FastifyInstance): Promise<void> {
 
   /**
    * Re-lists the remote accounts and proposes what each should do here. Costs a
-   * Codex turn, so it is a POST and only runs for remote accounts that are not
+   * model call, so it is a POST and only runs for remote accounts that are not
    * already linked.
    */
   app.post('/connections/:id/review', async (request, reply) => {
@@ -176,7 +176,7 @@ export async function connectionRoutes(app: FastifyInstance): Promise<void> {
     const suggestion =
       undecided.length === 0
         ? { plan: [], confidence: 'high' as const, reason: '' }
-        : await suggestLinks(app.codex, app.config, undecided, accounts);
+        : await suggestLinks(app.assistant, undecided, accounts);
 
     // Everything already wired up is reported as it is, so re-reviewing a live
     // connection shows the truth rather than a fresh opinion about it.
@@ -263,8 +263,7 @@ export async function connectionRoutes(app: FastifyInstance): Promise<void> {
       {
         repositories: app.repositories,
         providers: app.providers,
-        codex: app.codex,
-        config: app.config,
+        assistant: app.assistant,
         log: { warn: (context, message) => app.log.warn(context, message) },
       },
       id,

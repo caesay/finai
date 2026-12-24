@@ -39,7 +39,7 @@ test('round-trips a created thread', async () => {
 
   const fetched = await app.inject({ method: 'GET', url: `/api/chat/threads/${id}` });
   expect(fetched.statusCode).toBe(200);
-  expect(fetched.json()).toMatchObject({ id, messages: [], codexThreadId: null });
+  expect(fetched.json()).toMatchObject({ id, messages: [] });
 
   const deleted = await app.inject({ method: 'DELETE', url: `/api/chat/threads/${id}` });
   expect(deleted.statusCode).toBe(204);
@@ -63,4 +63,18 @@ test('reports service health', async () => {
 
   expect(response.statusCode).toBe(200);
   expect(response.json().status).toBe('ok');
+});
+
+test('without a key the chat says what to set, and the app still runs', async () => {
+  const status = await app.inject({ method: 'GET', url: '/api/assistant/status' });
+  expect(status.json()).toEqual({ configured: false, model: 'anthropic/claude-opus-5.6' });
+
+  const { id } = (await app.inject({ method: 'POST', url: '/api/chat/threads' })).json();
+  const response = await app.inject({
+    method: 'POST',
+    url: `/api/chat/threads/${id}/messages`,
+    payload: { text: 'hello' },
+  });
+
+  expect(response.body).toContain('AI_API_KEY');
 });
