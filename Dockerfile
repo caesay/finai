@@ -30,7 +30,7 @@ ENV NODE_ENV=production \
     CODEX_HOME=/data/codex
 
 # The Codex SDK drives the Codex CLI, so the CLI has to exist in the image.
-RUN npm install -g @openai/codex@0.147.0 && npm cache clean --force
+RUN npm install -g @openai/codex@0.180.0 && npm cache clean --force
 
 WORKDIR /app
 COPY --from=build /app/node_modules node_modules
