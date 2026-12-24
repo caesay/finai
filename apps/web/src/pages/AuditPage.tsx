@@ -8,16 +8,16 @@ import { LoadingLine, Spinner } from '../components/Spinner.js';
 import { formatDateTime } from '../lib/money.js';
 
 /**
- * Every change an automation made. User edits are tracked too but hidden by
- * default — the point of this page is auditing what ran unattended.
+ * Every change the assistant or a bank sync made. Your own edits are tracked too
+ * but hidden by default — the point of this page is what happened without you.
  */
 export function AuditPage() {
   const [includeUser, setIncludeUser] = useState(false);
   const [page, setPage] = useState(1);
 
   const actors: AuditActor[] = includeUser
-    ? ['automation', 'user', 'assistant', 'system']
-    : ['automation'];
+    ? ['user', 'assistant', 'system']
+    : ['assistant', 'system'];
 
   const audit = useQuery({
     queryKey: ['audit', { actors, page }],
@@ -30,7 +30,7 @@ export function AuditPage() {
     <>
       <PageHeader
         title="Audit"
-        description="Changes made automatically, newest first."
+        description="Changes made by the assistant and by bank syncs, newest first."
         actions={
           <label className="toggle">
             <input

@@ -1,16 +1,10 @@
-import type { AutomationInput, RuleCondition } from '@finai/shared';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 
-import { backfillAutomation } from '../automations/backfill.js';
 import type { Repositories } from '../db/repositories/index.js';
-import type { Assistant } from './client.js';
 
 export interface ToolDeps {
   repositories: Repositories;
-  /** Only reached when an AI automation is run over existing transactions. */
-  assistant: Assistant;
-  log: { warn: (context: unknown, message: string) => void };
 }
 
 /** Keeps a single tool result from swallowing the model's context. */
@@ -24,8 +18,8 @@ const MAX_PAGE_SIZE = 200;
  * this file is the whole of its reach and reviewing it is how you know what it
  * can do.
  *
- * Writes are deliberately narrow: it can categorize a transaction and manage
- * automations, and that is all. It cannot create, edit or delete a
+ * Writes are deliberately narrow: it can categorize a transaction and add a
+ * category, and that is all. It cannot create, edit or delete a
  * transaction, an account or a connection, because those are records of what
  * a bank did rather than opinions about it.
  */
@@ -58,7 +52,7 @@ export function createTools(deps: ToolDeps): ToolSet {
   register(
     'list_categories',
     {
-      description: 'Every category. Automations and transactions refer to these by id.',
+      description: 'Every category. Transactions refer to these by id.',
       inputSchema: {},
     },
     async () => json(await repositories.categories.list()),
@@ -105,8 +99,7 @@ export function createTools(deps: ToolDeps): ToolSet {
   register(
     'set_transaction_category',
     {
-      description:
-        'Sets or clears the category on one transaction. For anything repeatable, write an automation instead and run it over the existing rows.',
+      description: 'Sets or clears the category on one transaction.',
       inputSchema: {
         transactionId: z.string().uuid(),
         categoryId: z.string().uuid().nullable().describe('null clears the category.'),
@@ -138,171 +131,6 @@ export function createTools(deps: ToolDeps): ToolSet {
   );
 
   register(
-    'list_automations',
-    {
-      description:
-        'Every automation in the order it runs. The first one that changes an arriving transaction wins.',
-      inputSchema: {},
-    },
-    async () => json(await repositories.automations.list()),
-  );
-
-  register(
-    'create_automation',
-    {
-      description:
-        'Adds a rule that categorizes future transactions. Prefer kind "rule": it is deterministic and free, where "ai" spends a model turn per transaction. A new automation only affects transactions that arrive after it — use run_automation to apply it to transactions already here.',
-      inputSchema: {
-        name: z.string().trim().min(1).max(120),
-        kind: z.enum(['rule', 'ai']),
-        categoryId: z.string().uuid().describe('The category to apply.'),
-        conditions: z
-          .array(
-            z.object({
-              field: z.enum(['description', 'notes', 'amountMinor']),
-              operator: z.enum(['contains', 'equals', 'regex', 'gt', 'lt']),
-              value: z.string().min(1),
-              caseSensitive: z.boolean().optional(),
-            }),
-          )
-          .max(10)
-          .optional()
-          .describe('All must match. Required for kind "rule".'),
-        prompt: z.string().optional().describe('Required for kind "ai".'),
-        sortOrder: z.number().int().optional().describe('Lower runs first.'),
-        enabled: z.boolean().optional(),
-      },
-    },
-    async ({ name, kind, categoryId, conditions, prompt, sortOrder, enabled }) => {
-      const category = await repositories.categories.get(categoryId);
-      if (!category) throw new Error(`No category with id ${categoryId}`);
-
-      if (kind === 'rule' && (conditions ?? []).length === 0) {
-        throw new Error('A rule automation needs at least one condition');
-      }
-      if (kind === 'ai' && !prompt?.trim()) {
-        throw new Error('An AI automation needs a prompt');
-      }
-
-      const input: AutomationInput = {
-        name,
-        kind,
-        ...(enabled === undefined ? {} : { enabled }),
-        ...(sortOrder === undefined ? {} : { sortOrder }),
-        rule: kind === 'rule' ? { conditions: (conditions ?? []) as RuleCondition[] } : null,
-        ai: kind === 'ai' ? { prompt: prompt as string } : null,
-        action: { type: 'set_category', categoryId },
-      };
-
-      const automation = await repositories.automations.create(input);
-      await repositories.audit.record({
-        actor: 'assistant',
-        entity: 'automation',
-        entityId: automation.id,
-        action: 'create',
-        summary: `Created ${automation.kind} automation "${automation.name}"`,
-      });
-
-      return json(automation);
-    },
-  );
-
-  register(
-    'update_automation',
-    {
-      description: 'Renames, reorders, enables or disables an existing automation.',
-      inputSchema: {
-        automationId: z.string().uuid(),
-        name: z.string().trim().min(1).max(120).optional(),
-        enabled: z.boolean().optional(),
-        sortOrder: z.number().int().optional(),
-      },
-    },
-    async ({ automationId, ...changes }) => {
-      const automation = await repositories.automations.update(automationId, changes);
-      if (!automation) throw new Error(`No automation with id ${automationId}`);
-
-      await repositories.audit.record({
-        actor: 'assistant',
-        entity: 'automation',
-        entityId: automation.id,
-        action: 'update',
-        summary: `Updated automation "${automation.name}"`,
-      });
-
-      return json(automation);
-    },
-  );
-
-  register(
-    'delete_automation',
-    {
-      description:
-        'Removes an automation. Transactions it already categorized keep their category.',
-      inputSchema: { automationId: z.string().uuid() },
-    },
-    async ({ automationId }) => {
-      const automation = await repositories.automations.get(automationId);
-      if (!automation) throw new Error(`No automation with id ${automationId}`);
-
-      await repositories.automations.delete(automationId);
-      await repositories.audit.record({
-        actor: 'assistant',
-        entity: 'automation',
-        entityId: automationId,
-        action: 'delete',
-        summary: `Deleted automation "${automation.name}"`,
-      });
-
-      return json({ deleted: true });
-    },
-  );
-
-  register(
-    'run_automation',
-    {
-      description:
-        'Applies one automation to transactions already stored. Defaults to a dry run that changes nothing and reports what it would do — always dry run first and tell the user the numbers before running it for real.',
-      inputSchema: {
-        automationId: z.string().uuid(),
-        dryRun: z.boolean().optional().describe('Defaults to true.'),
-        onlyUncategorized: z
-          .boolean()
-          .optional()
-          .describe('Defaults to true. False lets it overwrite categories already set.'),
-        accountId: z.string().uuid().optional(),
-        from: z.string().optional(),
-        to: z.string().optional(),
-      },
-    },
-    async ({ automationId, dryRun, onlyUncategorized, accountId, from, to }) => {
-      const automation = await repositories.automations.get(automationId);
-      if (!automation) throw new Error(`No automation with id ${automationId}`);
-
-      return json(
-        await backfillAutomation(
-          {
-            automations: repositories.automations,
-            transactions: repositories.transactions,
-            categories: repositories.categories,
-            audit: repositories.audit,
-            assistant: deps.assistant,
-            log: deps.log,
-          },
-          automation,
-          {
-            dryRun: dryRun ?? true,
-            onlyUncategorized: onlyUncategorized ?? true,
-            ...(accountId ? { accountId } : {}),
-            ...(from ? { from } : {}),
-            ...(to ? { to } : {}),
-          },
-        ),
-      );
-    },
-  );
-
-  register(
     'list_connections',
     {
       description:
@@ -319,8 +147,8 @@ export function createTools(deps: ToolDeps): ToolSet {
       inputSchema: {
         page: z.number().int().min(1).optional(),
         pageSize: z.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
-        actors: z.array(z.enum(['user', 'automation', 'assistant', 'system'])).optional(),
-        entity: z.enum(['transaction', 'account', 'category', 'automation']).optional(),
+        actors: z.array(z.enum(['user', 'assistant', 'system'])).optional(),
+        entity: z.enum(['transaction', 'account', 'category']).optional(),
         entityId: z.string().optional(),
       },
     },

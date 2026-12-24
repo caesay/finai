@@ -387,7 +387,7 @@ export function TransactionsPage() {
 /**
  * Category shows as plain text until you act on it: the pen swaps in a picker
  * with confirm and cancel, the sparkle hands the transaction to the assistant
- * to propose a rule for everything like it.
+ * to categorize it and everything like it.
  */
 function CategoryCell({
   transaction,
@@ -480,8 +480,8 @@ function CategoryCell({
       <button
         type="button"
         className="icon-button icon-button--accent"
-        aria-label="Ask the assistant for a rule"
-        title="Ask the assistant to suggest a rule for transactions like this"
+        aria-label="Ask the assistant for a category"
+        title="Ask the assistant to categorize transactions like this"
         onClick={onAsk}
       >
         <SparkleIcon size={14} />
@@ -499,11 +499,10 @@ function categorizationPrompt(transaction: Transaction): string {
   return [
     `Look at the transaction "${transaction.description}" on ${transaction.postedAt}`,
     `(${formatMoney(transaction.amountMinor, transaction.currency)}, ${transaction.accountBank} — ${transaction.accountName})`,
-    'and work out how to categorize transactions like it automatically.',
+    'and work out which existing category fits it and others like it.',
     '',
-    'Match the stable part of the description rather than a store number or a',
-    'city that varies. Use an existing category. Show me the rule and how many',
-    'transactions it would affect before creating anything.',
+    'Find the similar transactions that are still uncategorized, then show me what',
+    'you would change before changing anything.',
   ].join('\n');
 }
 

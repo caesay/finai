@@ -3,7 +3,6 @@ import type { FastifyInstance } from 'fastify';
 import { accountRoutes } from './accounts.js';
 import { assistantRoutes } from './assistant.js';
 import { auditRoutes } from './audit.js';
-import { automationRoutes } from './automations.js';
 import { categoryRoutes } from './categories.js';
 import { chatRoutes } from './chat.js';
 import { connectionRoutes } from './connections.js';
@@ -19,7 +18,6 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
   await app.register(accountRoutes);
   await app.register(categoryRoutes);
   await app.register(transactionRoutes);
-  await app.register(automationRoutes);
   await app.register(auditRoutes);
   await app.register(importRoutes);
   await app.register(connectionRoutes);

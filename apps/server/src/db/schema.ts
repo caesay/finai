@@ -111,23 +111,6 @@ export const connectionAccounts = sqliteTable(
   ],
 );
 
-export const automations = sqliteTable('automations', {
-  id: text('id').primaryKey(),
-  name: text('name').notNull(),
-  enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
-  entity: text('entity').notNull().default('transaction'),
-  trigger: text('trigger').notNull().default('transaction.created'),
-  kind: text('kind').notNull(),
-  sortOrder: integer('sort_order').notNull().default(0),
-  /** JSON blob; shape depends on `kind`. */
-  ruleJson: text('rule_json'),
-  aiJson: text('ai_json'),
-  actionJson: text('action_json').notNull(),
-  lastRunAt: text('last_run_at'),
-  createdAt: text('created_at').notNull(),
-  updatedAt: text('updated_at').notNull(),
-});
-
 export const auditEvents = sqliteTable(
   'audit_events',
   {

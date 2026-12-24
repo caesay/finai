@@ -1,24 +1,18 @@
 import type { AssistantStatusResponse } from '@finai/shared';
 import { useQuery } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
 
 import { apiFetch } from '../api/client.js';
-import { listAccounts, listAudit, listTransactions } from '../api/finance.js';
+import { listAccounts, listTransactions } from '../api/finance.js';
 import { PageHeader } from '../components/Shell.js';
-import { formatDateTime, formatMoney } from '../lib/money.js';
+import { formatMoney } from '../lib/money.js';
 
-/** Landing page: balances at a glance plus what the automations have been doing. */
+/** Landing page: balances at a glance and what still needs a category. */
 export function OverviewPage() {
   const accounts = useQuery({ queryKey: ['accounts'], queryFn: listAccounts });
 
   const uncategorized = useQuery({
     queryKey: ['transactions', { uncategorized: true, pageSize: 1 }],
     queryFn: () => listTransactions({ uncategorized: true, pageSize: 1 }),
-  });
-
-  const recentAutomations = useQuery({
-    queryKey: ['audit', { actors: ['automation'], pageSize: 5 }],
-    queryFn: () => listAudit({ actors: ['automation'], pageSize: 5 }),
   });
 
   const assistant = useQuery({
@@ -33,7 +27,7 @@ export function OverviewPage() {
 
   return (
     <>
-      <PageHeader title="Overview" description="Balances, and what the automations have touched." />
+      <PageHeader title="Overview" description="Balances, and what still needs attention." />
 
       <div className="stat-grid">
         <Stat
@@ -55,32 +49,6 @@ export function OverviewPage() {
           }
         />
       </div>
-
-      <section className="panel section">
-        <div className="panel__head">
-          <span className="label">recent automation activity</span>
-          <Link className="button button--ghost" to="/audit">
-            open audit
-          </Link>
-        </div>
-        <div className="panel__body">
-          {recentAutomations.data?.items.length ? (
-            <ul className="feed">
-              {recentAutomations.data.items.map((event) => (
-                <li key={event.id} className="feed__item">
-                  <span className="mono dim feed__time">{formatDateTime(event.at)}</span>
-                  <span>{event.summary}</span>
-                  <span className="label">{event.actorName ?? 'automation'}</span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="dim">
-              No automation has changed anything yet. Create one on the Automations page.
-            </p>
-          )}
-        </div>
-      </section>
     </>
   );
 }

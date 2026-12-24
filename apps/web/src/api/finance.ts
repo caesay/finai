@@ -3,10 +3,6 @@ import type {
   AccountInput,
   AuditEvent,
   AuditQuery,
-  Automation,
-  AutomationBackfillInput,
-  AutomationBackfillResult,
-  AutomationInput,
   Category,
   CategoryInput,
   Page,
@@ -69,31 +65,6 @@ export const updateTransaction = (
 
 export const deleteTransaction = (id: string): Promise<void> =>
   apiFetch<void>(`/transactions/${id}`, { method: 'DELETE' });
-
-/* ---------- automations ---------- */
-
-export const listAutomations = (): Promise<Automation[]> => apiFetch<Automation[]>('/automations');
-
-export const createAutomation = (input: AutomationInput): Promise<Automation> =>
-  apiFetch<Automation>('/automations', { method: 'POST', body: JSON.stringify(input) });
-
-export const updateAutomation = (
-  id: string,
-  input: Partial<AutomationInput>,
-): Promise<Automation> =>
-  apiFetch<Automation>(`/automations/${id}`, { method: 'PATCH', body: JSON.stringify(input) });
-
-export const backfillAutomation = (
-  id: string,
-  input: AutomationBackfillInput,
-): Promise<AutomationBackfillResult> =>
-  apiFetch<AutomationBackfillResult>(`/automations/${id}/backfill`, {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
-
-export const deleteAutomation = (id: string): Promise<void> =>
-  apiFetch<void>(`/automations/${id}`, { method: 'DELETE' });
 
 /* ---------- audit ---------- */
 

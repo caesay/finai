@@ -12,11 +12,7 @@ const sendMessageSchema = z.object({
 const threadParamsSchema = z.object({ id: z.string() });
 
 export async function chatRoutes(app: FastifyInstance): Promise<void> {
-  const tools = createTools({
-    repositories: app.repositories,
-    assistant: app.assistant,
-    log: { warn: (context, message) => app.log.warn(context, message) },
-  });
+  const tools = createTools({ repositories: app.repositories });
 
   app.post('/chat/threads', async (_request, reply) => {
     const thread = await app.chatStore.create();

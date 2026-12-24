@@ -142,141 +142,11 @@ export interface TransactionPage extends Page<Transaction> {
   totals: TransactionTotals;
 }
 
-/* ---------- automations ---------- */
-
-/** The only entity automations act on today. */
-export type AutomationEntity = 'transaction';
-
-/** The only trigger today: a transaction was created or imported. */
-export type AutomationTrigger = 'transaction.created';
-
-export type AutomationKind = 'rule' | 'ai';
-
-export type RuleField = 'description' | 'notes' | 'amountMinor';
-
-export type RuleOperator = 'contains' | 'equals' | 'regex' | 'gt' | 'lt';
-
-export interface RuleCondition {
-  field: RuleField;
-  operator: RuleOperator;
-  value: string;
-  caseSensitive?: boolean;
-}
-
-export interface RuleAutomationConfig {
-  /** Every condition must match for the automation to fire. */
-  conditions: RuleCondition[];
-}
-
-export interface AiAutomationConfig {
-  /** Plain-language instruction handed to the assistant. */
-  prompt: string;
-}
-
-export interface AutomationAction {
-  type: 'set_category';
-  /** Required for rule automations; AI automations choose the category. */
-  categoryId?: string | null;
-}
-
-export interface Automation {
-  id: string;
-  name: string;
-  enabled: boolean;
-  entity: AutomationEntity;
-  trigger: AutomationTrigger;
-  kind: AutomationKind;
-  /** Lower runs first. */
-  sortOrder: number;
-  rule: RuleAutomationConfig | null;
-  ai: AiAutomationConfig | null;
-  action: AutomationAction;
-  lastRunAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface AutomationInput {
-  name: string;
-  kind: AutomationKind;
-  enabled?: boolean;
-  sortOrder?: number;
-  rule?: RuleAutomationConfig | null;
-  ai?: AiAutomationConfig | null;
-  action?: AutomationAction;
-}
-
-/* ---------- running an automation over transactions already here ---------- */
-
-/**
- * Automations normally only ever see a transaction as it arrives. A backfill
- * runs one automation over transactions already stored — on its own, not as
- * part of the first-match-wins chain, because the point is to apply this rule
- * rather than to re-litigate every rule.
- */
-export interface AutomationBackfillInput {
-  /** Nothing is written unless this is false. */
-  dryRun: boolean;
-  /**
-   * Leave transactions that already have a category alone, which is what the
-   * import-time chain does. Turning it off lets a rule overwrite a category
-   * that is already set.
-   */
-  onlyUncategorized: boolean;
-  accountId?: string;
-  /** Inclusive ISO date bounds. */
-  from?: string;
-  to?: string;
-}
-
-export interface AutomationBackfillChange {
-  transactionId: string;
-  postedAt: string;
-  description: string;
-  amountMinor: number;
-  currency: string;
-  fromCategoryName: string | null;
-  toCategoryName: string;
-}
-
-export interface AutomationBackfillResult {
-  automationId: string;
-  automationName: string;
-  kind: AutomationKind;
-  dryRun: boolean;
-  /** Transactions the run looked at. */
-  considered: number;
-  /** Of those, how many the automation matched. */
-  matched: number;
-  /** Matched transactions whose category actually differs from what it was. */
-  changed: number;
-  /** Of those, how many already had some other category. */
-  recategorized: number;
-  /** Transactions left out because the run hit its ceiling. */
-  skipped: number;
-  /**
-   * True when the figures could not be simulated. An AI automation decides per
-   * transaction, so counting its matches costs the same turns as running it.
-   */
-  estimateOnly: boolean;
-  /** The first handful of changes, for showing what a run would do. */
-  changes: AutomationBackfillChange[];
-}
-
-/** Result of applying automations to one transaction. */
-export interface AutomationRunResult {
-  transactionId: string;
-  automationId: string | null;
-  automationName: string | null;
-  changed: boolean;
-  reason: string;
-}
-
 /* ---------- audit ---------- */
 
-export type AuditActor = 'user' | 'automation' | 'assistant' | 'system';
+export type AuditActor = 'user' | 'assistant' | 'system';
 
-export type AuditEntity = 'transaction' | 'account' | 'category' | 'automation';
+export type AuditEntity = 'transaction' | 'account' | 'category';
 
 export interface AuditChange {
   field: string;
@@ -288,7 +158,7 @@ export interface AuditEvent {
   id: string;
   at: string;
   actor: AuditActor;
-  /** Automation id when the actor is an automation. */
+  /** Connection id when a sync made the change. */
   actorId: string | null;
   actorName: string | null;
   entity: AuditEntity;
@@ -301,7 +171,7 @@ export interface AuditEvent {
 export interface AuditQuery {
   page?: number;
   pageSize?: number;
-  /** Defaults to automations only; the UI opts in to user changes. */
+  /** Defaults to everything but user edits; the UI opts in to those. */
   actors?: AuditActor[];
   entity?: AuditEntity;
   entityId?: string;

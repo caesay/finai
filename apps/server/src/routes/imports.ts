@@ -2,7 +2,6 @@ import type { CsvAnalysis, CsvImportResult, CsvMapping } from '@finai/shared';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 
-import { runAutomationsForTransaction } from '../automations/engine.js';
 import { parseCsv } from '../import/csv.js';
 import { applyMapping } from '../import/mapping.js';
 import { suggestMapping } from '../import/suggest.js';
@@ -106,7 +105,7 @@ export async function importRoutes(app: FastifyInstance): Promise<void> {
         continue;
       }
 
-      const transaction = await app.repositories.transactions.create({
+      await app.repositories.transactions.create({
         accountId,
         postedAt: row.postedAt,
         description: row.description,
@@ -118,18 +117,6 @@ export async function importRoutes(app: FastifyInstance): Promise<void> {
       });
 
       if (row.kind === 'adjustment') adjustments += 1;
-
-      await runAutomationsForTransaction(
-        {
-          automations: app.repositories.automations,
-          transactions: app.repositories.transactions,
-          categories: app.repositories.categories,
-          audit: app.repositories.audit,
-          assistant: app.assistant,
-          log: { warn: (context, message) => app.log.warn(context, message) },
-        },
-        transaction,
-      );
 
       imported += 1;
     }

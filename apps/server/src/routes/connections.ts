@@ -263,7 +263,6 @@ export async function connectionRoutes(app: FastifyInstance): Promise<void> {
       {
         repositories: app.repositories,
         providers: app.providers,
-        assistant: app.assistant,
         log: { warn: (context, message) => app.log.warn(context, message) },
       },
       id,

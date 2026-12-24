@@ -131,4 +131,8 @@ export const MIGRATIONS: Migration[] = [
         ON connection_accounts(account_id)`,
     ],
   },
+  {
+    name: '0004_drop_automations',
+    statements: [`DROP TABLE IF EXISTS automations`],
+  },
 ];

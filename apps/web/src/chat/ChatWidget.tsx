@@ -107,8 +107,8 @@ function Transcript({
 
       {!isLoading && messages.length === 0 && (
         <p className="chat__hint">
-          Ask about your finances. The assistant can read your accounts and transactions, categorize
-          them and manage automations.
+          Ask about your finances. The assistant can read your accounts and transactions, and
+          categorize them.
         </p>
       )}
 

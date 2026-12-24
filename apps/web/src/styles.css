@@ -247,33 +247,6 @@ body {
   color: var(--fg-faint);
 }
 
-/* ---------- feed ---------- */
-
-.feed {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.feed__item {
-  display: grid;
-  grid-template-columns: 12rem 1fr auto;
-  gap: 1rem;
-  padding: 0.5rem 0;
-  border-top: 1px solid var(--line);
-  font-size: 0.875rem;
-}
-
-.feed__item:first-child {
-  border-top: none;
-}
-
-.feed__time {
-  font-size: 0.75rem;
-}
-
 /* ---------- cards ---------- */
 
 .card-list {
@@ -358,11 +331,6 @@ body {
 .chip--assistant {
   border-color: var(--accent-border);
   color: var(--accent);
-}
-
-.chip--automation {
-  border-color: #a78bfa66;
-  color: #a78bfa;
 }
 
 .chip--off {
@@ -811,11 +779,6 @@ tr:hover .icon-button,
   }
 }
 
-/* The question the run dialog is really asking, set above the evidence for it. */
-.run-headline {
-  font-size: 0.9375rem;
-}
-
 /* ---------- spinner ---------- */
 
 .spinner {
@@ -1119,11 +1082,6 @@ tr:hover .icon-button,
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
-}
-
-/* The only survivor of the proposal card: the arrow between two values. */
-.proposal__arrow {
-  color: var(--accent);
 }
 
 .chat__composer {

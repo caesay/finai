@@ -5,8 +5,6 @@ import type {
   ConnectionSyncResult,
 } from '@finai/shared';
 
-import type { Assistant } from '../assistant/client.js';
-import { runAutomationsForTransaction } from '../automations/engine.js';
 import type { Repositories } from '../db/repositories/index.js';
 import { providerFor, type ProviderRegistry } from './providers/index.js';
 import {
@@ -18,7 +16,6 @@ import {
 export interface SyncContext {
   repositories: Repositories;
   providers: ProviderRegistry;
-  assistant: Assistant;
   log: { warn: (context: unknown, message: string) => void };
 }
 
@@ -162,7 +159,7 @@ async function syncAccount(
       continue;
     }
 
-    const transaction = await context.repositories.transactions.create({
+    await context.repositories.transactions.create({
       accountId,
       postedAt: row.postedAt,
       description: row.description,
@@ -170,18 +167,6 @@ async function syncAccount(
       externalId: reference,
       notes: row.notes,
     });
-
-    await runAutomationsForTransaction(
-      {
-        automations: context.repositories.automations,
-        transactions: context.repositories.transactions,
-        categories: context.repositories.categories,
-        audit: context.repositories.audit,
-        assistant: context.assistant,
-        log: context.log,
-      },
-      transaction,
-    );
 
     imported += 1;
   }

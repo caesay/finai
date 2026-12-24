@@ -2,7 +2,6 @@ import type { Transaction } from '@finai/shared';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 
-import { runAutomationsForTransaction } from '../automations/engine.js';
 import { badRequest, notFound } from '../lib/errors.js';
 
 const querySchema = z.object({
@@ -60,9 +59,8 @@ export async function transactionRoutes(app: FastifyInstance): Promise<void> {
     if (!account) return badRequest(reply, 'Unknown account');
 
     const created = await app.repositories.transactions.create(input);
-    const settled = await applyAutomations(app, created);
 
-    return reply.status(201).send(settled);
+    return reply.status(201).send(created);
   });
 
   /**
@@ -91,11 +89,9 @@ export async function transactionRoutes(app: FastifyInstance): Promise<void> {
         continue;
       }
 
-      const created = await app.repositories.transactions.create({
-        ...row,
-        accountId: input.accountId,
-      });
-      imported.push(await applyAutomations(app, created));
+      imported.push(
+        await app.repositories.transactions.create({ ...row, accountId: input.accountId }),
+      );
     }
 
     return reply.status(201).send({ imported: imported.length, skipped, transactions: imported });
@@ -142,27 +138,6 @@ export async function transactionRoutes(app: FastifyInstance): Promise<void> {
 
     return reply.status(204).send();
   });
-}
-
-/** Runs the automation chain and returns the transaction as it ended up. */
-async function applyAutomations(
-  app: FastifyInstance,
-  transaction: Transaction,
-): Promise<Transaction> {
-  const result = await runAutomationsForTransaction(
-    {
-      automations: app.repositories.automations,
-      transactions: app.repositories.transactions,
-      categories: app.repositories.categories,
-      audit: app.repositories.audit,
-      assistant: app.assistant,
-      log: { warn: (context, message) => app.log.warn(context, message) },
-    },
-    transaction,
-  );
-
-  if (!result.changed) return transaction;
-  return (await app.repositories.transactions.get(transaction.id)) ?? transaction;
 }
 
 function diff(

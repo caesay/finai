@@ -98,31 +98,11 @@ means rewriting `schema.ts`, `migrations.ts`, `client.ts` and the inside of the
 repositories, and nothing else. `DATABASE_URL=:memory:` gives a throwaway
 database, which is what the tests use.
 
-## Automations
+## Audit
 
-Automations run when a transaction is created or imported. They execute in
-`sortOrder` and **the first one that changes the transaction wins**, like a mail
-filter chain — put cheap deterministic rules above AI ones, because an AI
-automation spends a model call per transaction. A transaction that arrives with
-a category already set skips the chain entirely.
-
-Two kinds: `rule` (all conditions must match; the automation names the category)
-and `ai` (a plain-language prompt; the assistant picks from the existing
-category names and anything unrecognised counts as no match).
-
-Every change an automation makes is written to `audit_events`. User edits are
-recorded too, but the Audit page filters them out by default.
-
-**Running one over transactions already here** is a separate path
-(`automations/backfill.ts`, "run on existing" on the Automations page). Only the
-chosen automation runs — first-match-wins exists to stop every AI automation
-being billed for one arriving transaction, and has nothing to say about a
-deliberate backfill. A dry run is the same code with the writes left out, so the
-figures in the confirmation dialog come from the run that is about to happen.
-Candidates are collected before anything is written, because setting a category
-changes whether a row still matches the filter it was selected under. An AI
-backfill is capped at 200 transactions and cannot be previewed — counting its
-matches costs the same turns as running it.
+Changes are written to `audit_events`, attributed to `user`, `assistant` or
+`system` (a bank sync). User edits are recorded too, but the Audit page filters
+them out by default.
 
 ## Assistant
 
@@ -137,11 +117,10 @@ goes in `apps/server/.env`, which is gitignored.
 **The agent has no tools except ours.** The SDK offers a model only the tools a
 request lists, and `assistant/tools.ts` is the only list, so there is no shell or
 filesystem to switch off. Reads are broad; writes are narrow on purpose —
-categorize a transaction, create a category, and create, edit, delete or run an
-automation. There is deliberately no tool that creates or deletes a transaction,
-account or connection: those record what a bank did, and the assistant gets
-opinions about them rather than authorship. Its writes to transactions and
-automations are audited as `assistant`.
+categorize a transaction and create a category. There is deliberately no tool
+that creates or deletes a transaction, account or connection: those record what a
+bank did, and the assistant gets opinions about them rather than authorship. Its
+writes to transactions are audited as `assistant`.
 
 A tool that cannot do what it was asked throws with an explanation. The SDK
 hands that to the model as a failed result, so it can correct itself instead of
@@ -156,7 +135,7 @@ earlier reasoning otherwise; after a change the conversation restarts from its
 visible messages. Keep anything that varies, such as the date, out of the system
 prompt.
 
-The CSV, account-linking and automation questions are single calls through
+The CSV and account-linking questions are single calls through
 `Assistant.complete`, which asks for JSON in a given schema. Not every model
 enforces a schema, so callers check every value they read.
 
@@ -167,9 +146,7 @@ enforces a schema, so callers check every value they read.
 
 The sparkle on a transaction writes a question into the chat box and opens it.
 It does not send: you choose whether it goes to the conversation already open or
-a new one, and you can edit it first. There is no server-side proposal flow any
-more — the assistant proposes a rule by talking, and creates it with
-`create_automation` like any other tool call.
+a new one, and you can edit it first.
 
 ## Icons
 

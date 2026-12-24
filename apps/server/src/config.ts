@@ -26,7 +26,7 @@ const envSchema = z.object({
   WEB_DIST: z.string().optional(),
   /** Pays for everything the assistant does. Empty leaves it switched off. */
   AI_API_KEY: z.string().trim().default(''),
-  /** Model behind the chat, the suggestions and AI automations. */
+  /** Model behind the chat, and the import and account suggestions. */
   AI_MODEL: withDefault('anthropic/claude-opus-5.6'),
   /** How hard the model thinks before it answers. */
   AI_REASONING: withDefault('medium').pipe(

@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { Account, Automation, Category, Transaction, TransactionPage } from '@finai/shared';
+import type { Account, Category, Transaction, TransactionPage } from '@finai/shared';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 
@@ -74,133 +74,6 @@ test('account balance is the opening balance plus its transactions', async () =>
 
   expect(updated?.balanceMinor).toBe(9_650);
   expect(updated?.transactionCount).toBe(1);
-});
-
-test('a rule automation categorizes a new transaction and records an audit event', async () => {
-  const account = await createAccount();
-  const groceries = await categoryNamed('Groceries');
-
-  const automation = await app.inject({
-    method: 'POST',
-    url: '/api/automations',
-    payload: {
-      name: 'Supermarkets',
-      kind: 'rule',
-      rule: { conditions: [{ field: 'description', operator: 'contains', value: 'tesco' }] },
-      action: { type: 'set_category', categoryId: groceries.id },
-    },
-  });
-  expect(automation.statusCode).toBe(201);
-
-  const created = await app.inject({
-    method: 'POST',
-    url: '/api/transactions',
-    payload: {
-      accountId: account.id,
-      postedAt: '2026-08-02',
-      description: 'TESCO STORES 3421',
-      amountMinor: -2199,
-    },
-  });
-
-  expect(created.statusCode).toBe(201);
-  expect(created.json<Transaction>().categoryId).toBe(groceries.id);
-
-  // The audit page defaults to automation activity only.
-  const audit = await app.inject({ method: 'GET', url: '/api/audit' });
-  const events = audit.json<{ items: { summary: string; actorName: string | null }[] }>();
-
-  expect(events.items).toHaveLength(1);
-  expect(events.items[0]?.actorName).toBe('Supermarkets');
-  expect(events.items[0]?.summary).toContain('Groceries');
-});
-
-test('a disabled automation does not run', async () => {
-  const account = await createAccount();
-  const groceries = await categoryNamed('Groceries');
-
-  await app.inject({
-    method: 'POST',
-    url: '/api/automations',
-    payload: {
-      name: 'Supermarkets',
-      kind: 'rule',
-      enabled: false,
-      rule: { conditions: [{ field: 'description', operator: 'contains', value: 'tesco' }] },
-      action: { type: 'set_category', categoryId: groceries.id },
-    },
-  });
-
-  const created = await app.inject({
-    method: 'POST',
-    url: '/api/transactions',
-    payload: {
-      accountId: account.id,
-      postedAt: '2026-08-02',
-      description: 'TESCO STORES 3421',
-      amountMinor: -2199,
-    },
-  });
-
-  expect(created.json<Transaction>().categoryId).toBeNull();
-});
-
-test('rule automations must name a category to apply', async () => {
-  const response = await app.inject({
-    method: 'POST',
-    url: '/api/automations',
-    payload: {
-      name: 'Broken',
-      kind: 'rule',
-      rule: { conditions: [{ field: 'description', operator: 'contains', value: 'x' }] },
-    },
-  });
-
-  expect(response.statusCode).toBe(400);
-});
-
-test('automations run in sort order and the first match wins', async () => {
-  const account = await createAccount();
-  const groceries = await categoryNamed('Groceries');
-  const shopping = await categoryNamed('Shopping');
-
-  const first = await app.inject({
-    method: 'POST',
-    url: '/api/automations',
-    payload: {
-      name: 'Groceries first',
-      kind: 'rule',
-      sortOrder: 1,
-      rule: { conditions: [{ field: 'description', operator: 'contains', value: 'tesco' }] },
-      action: { type: 'set_category', categoryId: groceries.id },
-    },
-  });
-  expect(first.statusCode).toBe(201);
-
-  await app.inject({
-    method: 'POST',
-    url: '/api/automations',
-    payload: {
-      name: 'Shopping later',
-      kind: 'rule',
-      sortOrder: 2,
-      rule: { conditions: [{ field: 'description', operator: 'contains', value: 'tesco' }] },
-      action: { type: 'set_category', categoryId: shopping.id },
-    },
-  });
-
-  const created = await app.inject({
-    method: 'POST',
-    url: '/api/transactions',
-    payload: {
-      accountId: account.id,
-      postedAt: '2026-08-02',
-      description: 'TESCO METRO',
-      amountMinor: -500,
-    },
-  });
-
-  expect(created.json<Transaction>().categoryName).toBe('Groceries');
 });
 
 test('transactions can be searched, filtered and paged', async () => {
@@ -301,27 +174,4 @@ test('user edits are audited but hidden from the default audit view', async () =
     .items.map((event) => event.summary);
 
   expect(summaries).toContain('Edited "Fixed"');
-});
-
-test('automations are returned in run order', async () => {
-  const groceries = await categoryNamed('Groceries');
-
-  for (const name of ['first', 'second']) {
-    await app.inject({
-      method: 'POST',
-      url: '/api/automations',
-      payload: {
-        name,
-        kind: 'rule',
-        rule: { conditions: [{ field: 'description', operator: 'contains', value: name }] },
-        action: { type: 'set_category', categoryId: groceries.id },
-      },
-    });
-  }
-
-  const response = await app.inject({ method: 'GET', url: '/api/automations' });
-  expect(response.json<Automation[]>().map((automation) => automation.name)).toEqual([
-    'first',
-    'second',
-  ]);
 });

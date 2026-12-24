@@ -4,7 +4,6 @@ import { NavLink } from 'react-router-dom';
 import {
   AccountsIcon,
   AuditIcon,
-  AutomationsIcon,
   CategoriesIcon,
   ConnectionsIcon,
   OverviewIcon,
@@ -17,7 +16,6 @@ const NAV_ITEMS = [
   { to: '/transactions', label: 'Transactions', Icon: TransactionsIcon, end: false },
   { to: '/connections', label: 'Connections', Icon: ConnectionsIcon, end: false },
   { to: '/categories', label: 'Categories', Icon: CategoriesIcon, end: false },
-  { to: '/automations', label: 'Automations', Icon: AutomationsIcon, end: false },
   { to: '/audit', label: 'Audit', Icon: AuditIcon, end: false },
 ];
 

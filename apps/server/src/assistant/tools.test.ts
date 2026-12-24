@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { Account, Automation, Category, Transaction } from '@finai/shared';
+import type { Account, Category, Transaction } from '@finai/shared';
 import { asSchema, type ToolSet } from 'ai';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, expect, test } from 'vitest';
@@ -32,8 +32,6 @@ beforeEach(async () => {
 
   tools = createTools({
     repositories: app.repositories,
-    assistant: app.assistant,
-    log: { warn: () => undefined },
   });
 });
 
@@ -77,18 +75,13 @@ test('the assistant is offered finance tools and nothing else', () => {
   const names = Object.keys(tools).sort();
 
   expect(names).toEqual([
-    'create_automation',
     'create_category',
-    'delete_automation',
     'list_accounts',
     'list_audit_events',
-    'list_automations',
     'list_categories',
     'list_connections',
     'list_transactions',
-    'run_automation',
     'set_transaction_category',
-    'update_automation',
   ]);
 });
 
@@ -121,37 +114,6 @@ test('it can categorize a single transaction, and the change is attributed to it
   expect(events.items[0]?.summary).toContain('as Travel');
 });
 
-test('it can write an automation and apply it to transactions already here', async () => {
-  const travel = await categoryNamed('Travel');
-  await addTransaction('Westjet8382110948252');
-  await addTransaction('Westjet8384427019886');
-  await addTransaction('Paypal Uk');
-
-  const automation = await call<Automation>('create_automation', {
-    name: 'Categorize WestJet as Travel',
-    kind: 'rule',
-    categoryId: travel.id,
-    conditions: [{ field: 'description', operator: 'regex', value: '^Westjet' }],
-  });
-
-  // A dry run first: the tool defaults to it, and the description tells the
-  // model to report the numbers before committing.
-  const preview = await call<{ changed: number; dryRun: boolean }>('run_automation', {
-    automationId: automation.id,
-  });
-  expect(preview.dryRun).toBe(true);
-  expect(preview.changed).toBe(2);
-
-  const applied = await call<{ changed: number }>('run_automation', {
-    automationId: automation.id,
-    dryRun: false,
-  });
-  expect(applied.changed).toBe(2);
-
-  const page = await app.repositories.transactions.list({ categoryId: travel.id });
-  expect(page.total).toBe(2);
-});
-
 test('a bad id is explained to the model', async () => {
   await expect(
     call('set_transaction_category', {
@@ -159,15 +121,6 @@ test('a bad id is explained to the model', async () => {
       categoryId: null,
     }),
   ).rejects.toThrow('No transaction');
-});
-
-test('a rule automation with no conditions is refused', async () => {
-  const travel = await categoryNamed('Travel');
-
-  await expect(
-    call('create_automation', { name: 'Everything', kind: 'rule', categoryId: travel.id }),
-  ).rejects.toThrow('at least one condition');
-  expect(await app.repositories.automations.list()).toHaveLength(0);
 });
 
 test('there is no tool for deleting a transaction or an account', () => {
