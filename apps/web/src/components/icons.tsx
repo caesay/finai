@@ -37,11 +37,14 @@ export function OverviewIcon(props: IconProps) {
   );
 }
 
-/**
- * Shares the Overview icon for now: a budget icon has to come from the Icons8 MCP
- * server, which was not connected when the Budgets page was added.
- */
-export const BudgetsIcon = OverviewIcon;
+/** Icons8 "Wallet" — forma-light-sharp. */
+export function BudgetsIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M 3 3 L 3 7 L 3 7.5 L 3 20 L 21 20 L 21 6 L 4.5 6 L 4.5 4.5 L 17.5 4.5 L 17.5 5 L 19 5 L 19 3 L 3 3 z M 4.5 7.5 L 19.5 7.5 L 19.5 18.5 L 4.5 18.5 L 4.5 7.5 z M 17 12 A 1 1 0 0 0 17 14 A 1 1 0 0 0 17 12 z" />
+    </Icon>
+  );
+}
 
 /** Icons8 "Bank Building" — forma-light-sharp. */
 export function AccountsIcon(props: IconProps) {
