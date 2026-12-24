@@ -39,11 +39,13 @@ function testPattern(source: string, texts: string[][]): boolean[] {
 
 /** The rows a rule matches, whatever category they already have. */
 export function matching(
-  rule: Pick<RuleInput, 'direction' | 'accountId'> & { pattern: string },
+  rule: Omit<RuleInput, 'name' | 'note' | 'categoryId' | 'pattern'> & { pattern: string },
   rows: RuleSubject[],
 ): RuleSubject[] {
   const eligible = rows.filter(
     (row) =>
+      Math.abs(row.amountMinor) >= (rule.minAmountMinor ?? 0) &&
+      Math.abs(row.amountMinor) <= (rule.maxAmountMinor ?? Infinity) &&
       (rule.accountId === null || row.accountId === rule.accountId) &&
       (rule.direction === null || (rule.direction === 'in') === row.amountMinor > 0),
   );

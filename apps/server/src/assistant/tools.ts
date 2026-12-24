@@ -168,6 +168,13 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
     .nullable()
     .optional()
     .describe('Only this account. Leave out for all of them.');
+  const amount = z.number().int().min(0).nullable().optional();
+  const amounts = {
+    minAmountMinor: amount.describe(
+      'Only amounts of at least this size, in minor units and ignoring the sign. Give the same figure as the maximum for an exact amount, which suits a subscription or rent; leave some room if the price drifts. Leave out for no limit.',
+    ),
+    maxAmountMinor: amount.describe('Only amounts of at most this size, in the same way.'),
+  };
 
   const note = z
     .string()
@@ -185,7 +192,7 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
     {
       description:
         'Shows what a pattern matches across every transaction there is, grouped by the category each one has now, without changing anything. Always do this before adding or changing a rule: matches that already belong to another category are the side effects it would have on future imports.',
-      inputSchema: { pattern, direction, accountId },
+      inputSchema: { pattern, direction, accountId, ...amounts },
     },
     async (input) => {
       const rows = matching(
@@ -193,6 +200,8 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
           pattern: input.pattern,
           direction: input.direction ?? null,
           accountId: input.accountId ?? null,
+          minAmountMinor: input.minAmountMinor ?? null,
+          maxAmountMinor: input.maxAmountMinor ?? null,
         },
         await repositories.transactions.ruleSubjects(),
       );
@@ -218,6 +227,7 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
         note,
         direction,
         accountId,
+        ...amounts,
         categoryId: z.string().uuid(),
         ...judgement,
       },
@@ -230,6 +240,8 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
             note: input.note ?? null,
             direction: input.direction ?? null,
             accountId: input.accountId ?? null,
+            minAmountMinor: input.minAmountMinor ?? null,
+            maxAmountMinor: input.maxAmountMinor ?? null,
           },
           { confidence, reason },
         ),
@@ -239,7 +251,7 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
   register(
     'update_rule',
     {
-      description: `Changes a rule. Leave out whatever stays the same. Transactions from earlier imports keep their categories${chatting ? '; use apply_rule to bring them into line' : ''}.`,
+      description: `Changes a rule. Leave out whatever stays the same, and give null to remove a limit. Transactions from earlier imports keep their categories${chatting ? '; use apply_rule to bring them into line' : ''}.`,
       inputSchema: {
         ruleId: z.string().uuid(),
         name: z.string().trim().min(1).max(80).optional(),
@@ -247,6 +259,7 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
         note,
         direction,
         accountId,
+        ...amounts,
         categoryId: z.string().uuid().optional(),
         ...judgement,
       },
@@ -369,6 +382,8 @@ export function createTools(repositories: Repositories, scope: Scope): ToolSet {
             pattern: null,
             direction: null,
             accountId: onAccount ?? null,
+            minAmountMinor: null,
+            maxAmountMinor: null,
             categoryId: null,
           },
           { reason: text },

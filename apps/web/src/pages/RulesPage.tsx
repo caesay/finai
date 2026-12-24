@@ -6,6 +6,7 @@ import { useChatController } from '../chat/ChatContext.js';
 import { PageHeader } from '../components/Shell.js';
 import { LoadingLine, Spinner } from '../components/Spinner.js';
 import { refreshAll } from '../lib/refresh.js';
+import { describeLimits } from '../lib/rules.js';
 
 /**
  * What the assistant has learned. Rules with a pattern categorize imports by
@@ -88,12 +89,6 @@ function RuleCard({
   onDelete: () => void;
   onChange: () => void;
 }) {
-  const limits = [
-    rule.direction === 'in' && 'money in only',
-    rule.direction === 'out' && 'money out only',
-    rule.accountName !== null && `${rule.accountName} only`,
-  ].filter(Boolean);
-
   return (
     <li className="card">
       <div className="card__main">
@@ -115,7 +110,7 @@ function RuleCard({
         {rule.note !== null && <span className="rule__note">{rule.note}</span>}
         <span className="dim cell-note">
           {[
-            ...limits,
+            ...describeLimits(rule, rule.accountName),
             rule.pattern !== null &&
               `${String(rule.transactionCount)} ${rule.transactionCount === 1 ? 'transaction' : 'transactions'} categorized`,
           ]

@@ -69,6 +69,8 @@ export class RuleRepository {
         direction: rules.direction,
         accountId: rules.accountId,
         accountName: sql<string | null>`${accounts.bank} || ' — ' || ${accounts.name}`,
+        minAmountMinor: rules.minAmountMinor,
+        maxAmountMinor: rules.maxAmountMinor,
         categoryId: rules.categoryId,
         categoryName: categories.name,
         categoryColor: categories.color,
@@ -98,8 +100,17 @@ export function toRuleInput(rule: RuleInput): RuleInput {
   return columns(rule);
 }
 
-function columns({ name, pattern, note, direction, accountId, categoryId }: RuleInput): RuleInput {
-  return { name, pattern, note, direction, accountId, categoryId };
+function columns(rule: RuleInput): RuleInput {
+  return {
+    name: rule.name,
+    pattern: rule.pattern,
+    note: rule.note,
+    direction: rule.direction,
+    accountId: rule.accountId,
+    minAmountMinor: rule.minAmountMinor,
+    maxAmountMinor: rule.maxAmountMinor,
+    categoryId: rule.categoryId,
+  };
 }
 
 function toRule(row: Omit<Rule, 'direction'> & { direction: string | null }): Rule {

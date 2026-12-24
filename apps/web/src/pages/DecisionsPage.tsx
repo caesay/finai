@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 
+import { listAccounts } from '../api/finance.js';
 import { approveDecisions, listDecisions, startReview, undoDecision } from '../api/review.js';
 import { useChatController } from '../chat/ChatContext.js';
 import { PageHeader } from '../components/Shell.js';
@@ -10,6 +11,7 @@ import { LoadingLine, Spinner } from '../components/Spinner.js';
 import { formatDate, formatDateTime, formatMoney } from '../lib/money.js';
 import { refreshAll } from '../lib/refresh.js';
 import { useReviewStatus } from '../lib/review.js';
+import { describeLimits } from '../lib/rules.js';
 import { dateRange } from './ReviewRunsPage.js';
 
 const PAGE_SIZE = 50;
@@ -43,6 +45,12 @@ export function DecisionsPage() {
     queryKey: ['decisions', { status, page }],
     queryFn: () => listDecisions({ status, page, pageSize: PAGE_SIZE }),
   });
+
+  const accounts = useQuery({ queryKey: ['accounts'], queryFn: listAccounts });
+  const accountName = (id: string | null): string | null => {
+    const account = accounts.data?.find((item) => item.id === id);
+    return account ? `${account.bank} — ${account.name}` : null;
+  };
 
   const refresh = () => refreshAll(queryClient);
   const approve = useMutation({ mutationFn: approveDecisions, onSuccess: refresh });
@@ -117,6 +125,7 @@ export function DecisionsPage() {
           <DecisionCard
             key={decision.id}
             decision={decision}
+            accountName={accountName(decision.rule?.accountId ?? null)}
             isBusy={busyId === decision.id}
             onApprove={() => approve.mutate({ ids: [decision.id] })}
             onUndo={() => {
@@ -222,18 +231,21 @@ function Progress({ status }: { status: ReviewStatus }) {
 
 function DecisionCard({
   decision,
+  accountName,
   isBusy,
   onApprove,
   onUndo,
   onDiscuss,
 }: {
   decision: Decision;
+  /** The account its rule is limited to. */
+  accountName: string | null;
   isBusy: boolean;
   onApprove: () => void;
   onUndo: () => void;
   onDiscuss: () => void;
 }) {
-  const { status, confidence, transactions, transactionCount } = decision;
+  const { status, confidence, transactions, transactionCount, rule } = decision;
   const isOpen = status === 'open';
   const [only] = transactionCount === 1 ? transactions : [];
 
@@ -248,8 +260,11 @@ function DecisionCard({
 
       <div className="card__main decision__main">
         <span>{decision.summary}</span>
-        {decision.rulePattern !== null && (
-          <code className="mono dim cell-note">/{decision.rulePattern}/i</code>
+        {rule !== null && rule.pattern !== null && (
+          <span className="dim cell-note">
+            <code className="mono">/{rule.pattern}/i</code>
+            {describeLimits(rule, accountName).map((limit) => ` · ${limit}`)}
+          </span>
         )}
         {only && <TransactionLine transaction={only} />}
         <span className="dim">{decision.reason}</span>

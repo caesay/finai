@@ -13,6 +13,7 @@ import type {
   ReviewRunSummary,
   ReviewStatus,
   Rule,
+  RuleInput,
   Transaction,
 } from '@finai/shared';
 import { asSchema, type ToolSet } from 'ai';
@@ -217,7 +218,7 @@ test('a pattern that would run forever is refused rather than hanging the server
     amountMinor: -100,
   });
   const rows = await app.repositories.transactions.ruleSubjects();
-  const anywhere = { direction: null, accountId: null };
+  const anywhere = { direction: null, accountId: null, minAmountMinor: null, maxAmountMinor: null };
 
   expect(() => matching({ pattern: '(a+)+$', ...anywhere }, rows)).toThrow('too long');
   expect(() => matching({ pattern: '(', ...anywhere }, rows)).toThrow('Invalid regular expression');
@@ -656,6 +657,70 @@ test('guidance categorizes nothing itself, but every review reads it and cannot 
   await expect(
     say('update_rule', { ruleId: guidance?.id, pattern: 'sam', reason: 'Half a rule.' }),
   ).rejects.toThrow('needs a category');
+});
+
+test('a rule can be limited to an amount and an account', async () => {
+  const rule = { pattern: 'apple', reason: 'Told me so.' };
+  await say('create_rule', {
+    ...rule,
+    name: 'iCloud',
+    minAmountMinor: 299,
+    maxAmountMinor: 299,
+    accountId: current.id,
+    categoryId: (await category('Bills & utilities')).id,
+  });
+  await importRows([
+    ['2026-01-01', 'APPLE EXACT', '-2.99'],
+    ['2026-01-01', 'APPLE REFUND', '2.99'],
+    ['2026-01-01', 'APPLE BELOW', '-2.98'],
+    ['2026-01-01', 'APPLE ABOVE', '-3.00'],
+  ]);
+  await importRows([['2026-01-01', 'APPLE ELSEWHERE', '-2.99']], savings);
+
+  expect(await categoryOf('APPLE EXACT')).toBe('Bills & utilities');
+  expect(await categoryOf('APPLE REFUND')).toBe('Bills & utilities');
+  expect(await categoryOf('APPLE BELOW')).toBeNull();
+  expect(await categoryOf('APPLE ABOVE')).toBeNull();
+  expect(await categoryOf('APPLE ELSEWHERE')).toBeNull();
+
+  const [saved] = await get<Rule[]>('/rules');
+  const preview = (limits: object) =>
+    say<{ total: number }>('preview_rule', { pattern: 'apple', ...limits });
+  expect((await preview({ minAmountMinor: 299 })).total).toBe(4);
+  expect((await preview({ maxAmountMinor: 298 })).total).toBe(1);
+
+  // null lifts a limit; leaving it out keeps it.
+  await say('update_rule', { ruleId: saved?.id, maxAmountMinor: null, reason: 'Prices rise.' });
+  expect((await get<Rule[]>('/rules'))[0]).toMatchObject({
+    minAmountMinor: 299,
+    maxAmountMinor: null,
+    accountId: current.id,
+  });
+  await expect(
+    say('update_rule', { ruleId: saved?.id, maxAmountMinor: 100, reason: 'Backwards.' }),
+  ).rejects.toThrow('nothing would match');
+});
+
+test('a decision from before rules had amounts can still be undone', async () => {
+  script = [async () => [await addRule('uber', 'Transport')]];
+  await importRows([['2026-01-01', 'UBER 1', '-10.00']]);
+  const [rule] = await get<Rule[]>('/rules');
+  const old = { name: 'uber', pattern: 'uber', note: null, direction: null, accountId: null };
+  const { categoryId } = rule as Rule;
+  await app.repositories.decisions.create({
+    kind: 'update_rule',
+    confidence: 80,
+    summary: 'Changed the rule',
+    reason: 'An older version of the app made this.',
+    reviewRunId: (await decisions())[0]?.reviewRunId ?? '',
+    ruleId: rule?.id ?? null,
+    ruleBefore: { ...old, name: 'before', categoryId } as RuleInput,
+    ruleAfter: { ...old, categoryId } as RuleInput,
+    effects: [],
+  });
+
+  expect(await undo((await decisions())[0])).toBe(200);
+  expect((await get<Rule[]>('/rules'))[0]).toMatchObject({ name: 'before', minAmountMinor: null });
 });
 
 test('a rule keeps its note, and a review is shown it', async () => {

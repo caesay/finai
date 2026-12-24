@@ -54,6 +54,9 @@ export const rules = sqliteTable('rules', {
   /** 'in', 'out', or null for either. */
   direction: text('direction'),
   accountId: text('account_id').references(() => accounts.id, { onDelete: 'cascade' }),
+  /** Inclusive limits on the size of the amount, regardless of its sign. */
+  minAmountMinor: integer('min_amount_minor'),
+  maxAmountMinor: integer('max_amount_minor'),
   categoryId: text('category_id').references(() => categories.id, { onDelete: 'cascade' }),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),

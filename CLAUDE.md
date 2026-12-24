@@ -154,8 +154,9 @@ so both halves of a transfer are there.
 
 **Rules** have a pattern and a category, or neither: then they are guidance, text
 the assistant reads on every review. Either kind has a `note` for the reasoning.
-Guidance is what the user said, so only the chat can write it. The newest matching
-rule wins. Rules **never apply to historic transactions**; the one exception is the
+Guidance is what the user said, so only the chat can write it. A
+pattern can be limited to an account, a direction and a range of amounts, whose
+size is compared without its sign. The newest matching rule wins. Rules **never apply to historic transactions**; the one exception is the
 chat's `apply_rule`, because the user asked. The category posting's `rule_id` says
 which rule chose it, and is lost when anything else sets the category.
 

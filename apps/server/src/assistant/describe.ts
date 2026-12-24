@@ -48,6 +48,8 @@ export function briefRule(rule: Rule): Record<string, unknown> {
     note: rule.note,
     direction: rule.direction,
     account: rule.accountName,
+    minAmountMinor: rule.minAmountMinor,
+    maxAmountMinor: rule.maxAmountMinor,
     category: rule.categoryName,
     transactions: rule.pattern === null ? null : rule.transactionCount,
   });
@@ -64,7 +66,9 @@ export function briefDecision(decision: Decision): Record<string, unknown> {
     reason: decision.reason,
     note: decision.note,
     ruleId: decision.ruleId,
-    pattern: decision.rulePattern,
+    pattern: decision.rule?.pattern,
+    minAmountMinor: decision.rule?.minAmountMinor,
+    maxAmountMinor: decision.rule?.maxAmountMinor,
     transactionCount: decision.transactionCount,
     transactions: decision.transactions.map((item) =>
       compact({

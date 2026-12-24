@@ -17,6 +17,17 @@ import type { CategoryState, RuleSubject } from '../db/repositories/transactions
 import { applyRules, canCategorize } from './apply.js';
 import { matching } from './matching.js';
 
+const AUDITED_RULE_FIELDS = [
+  'name',
+  'pattern',
+  'note',
+  'direction',
+  'accountName',
+  'minAmountMinor',
+  'maxAmountMinor',
+  'categoryName',
+] as const;
+
 /** Why the assistant did something. Every action has to come with one. */
 export interface Judgement {
   reason: string;
@@ -186,9 +197,13 @@ export class AssistantActions {
       audit: {
         entity: 'rule',
         entityId: id,
-        changes: (['name', 'pattern', 'note', 'direction', 'accountName', 'categoryName'] as const)
-          .filter((field) => before[field] !== rule[field])
-          .map((field) => ({ field, from: before[field], to: rule[field] })),
+        changes: AUDITED_RULE_FIELDS.filter((field) => before[field] !== rule[field]).map(
+          (field) => ({
+            field,
+            from: before[field]?.toString() ?? null,
+            to: rule[field]?.toString() ?? null,
+          }),
+        ),
       },
     });
     return { rule, changed: effects.map((effect) => effect.id) };
@@ -488,7 +503,12 @@ export class AssistantActions {
   }
 
   private async checkRule(input: RuleInput): Promise<void> {
-    const { pattern, categoryId, note } = input;
+    const { pattern, categoryId, note, minAmountMinor, maxAmountMinor } = input;
+    if (minAmountMinor !== null && maxAmountMinor !== null && minAmountMinor > maxAmountMinor) {
+      throw new Error(
+        'The smallest amount is larger than the largest one, so nothing would match.',
+      );
+    }
     if (input.accountId !== null && !(await this.repositories.accounts.get(input.accountId))) {
       throw new Error(`No account with id ${input.accountId}`);
     }

@@ -28,6 +28,12 @@ export interface RuleInput {
   direction: RuleDirection | null;
   /** null matches every account. */
   accountId: string | null;
+  /**
+   * Inclusive limits on the size of the amount, whichever way it went, so never
+   * negative. The same figure in both is an exact amount; null is no limit.
+   */
+  minAmountMinor: number | null;
+  maxAmountMinor: number | null;
   /** Set exactly when there is a pattern. */
   categoryId: string | null;
 }
@@ -98,7 +104,7 @@ export interface Decision {
   /** The review it was made in, which has the whole conversation. */
   reviewRunId: string | null;
   /** The rule as this decision left it, or as it was before being deleted. */
-  rulePattern: string | null;
+  rule: RuleInput | null;
   /** Only the first few; `transactionCount` is how many there are. */
   transactions: DecisionTransaction[];
   transactionCount: number;

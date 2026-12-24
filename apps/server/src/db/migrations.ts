@@ -291,4 +291,12 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX decisions_run_idx ON decisions(review_run_id)`,
     ],
   },
+  {
+    name: '0009_rule_amounts',
+    statements: [
+      // Limits on the size of the amount, inclusive and regardless of its sign.
+      `ALTER TABLE rules ADD COLUMN min_amount_minor INTEGER`,
+      `ALTER TABLE rules ADD COLUMN max_amount_minor INTEGER`,
+    ],
+  },
 ];

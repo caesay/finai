@@ -13,6 +13,7 @@ import { and, asc, count, desc, eq, gte, inArray, lte, sql, type SQL } from 'dri
 
 import type { Db } from '../client.js';
 import { accounts, decisions, decisionTransactions, postings } from '../schema.js';
+import { toRuleInput } from './rules.js';
 import type { CategoryState } from './transactions.js';
 
 const DEFAULT_PAGE_SIZE = 50;
@@ -373,7 +374,10 @@ function resolved({ by, note }: Resolution) {
 }
 
 function parseRule(json: string | null): RuleInput | null {
-  return json === null ? null : (JSON.parse(json) as RuleInput);
+  if (json === null) return null;
+  // Decisions from before rules had amounts do not mention them.
+  const rule = JSON.parse(json) as Omit<RuleInput, 'minAmountMinor' | 'maxAmountMinor'>;
+  return toRuleInput({ minAmountMinor: null, maxAmountMinor: null, ...rule });
 }
 
 function toEffect(row: typeof decisionTransactions.$inferSelect): DecisionEffect {
@@ -402,7 +406,7 @@ function toDecision(
     status: row.status as DecisionStatus,
     ruleId: row.ruleId,
     reviewRunId: row.reviewRunId,
-    rulePattern: rule?.pattern ?? null,
+    rule,
     transactions,
     transactionCount,
     resolvedAt: row.resolvedAt,

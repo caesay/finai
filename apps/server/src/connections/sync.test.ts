@@ -399,6 +399,8 @@ test('synced transactions go through the rules and are queued for review once', 
     note: null,
     direction: null,
     accountId: null,
+    minAmountMinor: null,
+    maxAmountMinor: null,
     categoryId: category?.id ?? '',
   });
 
